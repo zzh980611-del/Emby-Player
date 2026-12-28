@@ -134,5 +134,5 @@ jobs:
             }
           }
           Get-ChildItem packages -File | Where-Object Extension -in '.exe','.zip' | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Set-Content packages/SHA256SUMS.txt
-          gh release create "v0.4.2-build-${{ github.run_number }}" packages/EmbyPlayer-Setup-x64.exe packages/EmbyPlayer-Portable-x64.zip packages/SHA256SUMS.txt --draft --title "Emby Player v0.4.2 validation" --notes "Validate x64 and licensing before publishing with stable tag v0.4.2."
+          gh release create "v1.0-build-${{ github.run_number }}" packages/EmbyPlayer-Setup-x64.exe packages/EmbyPlayer-Portable-x64.zip packages/SHA256SUMS.txt --draft --title "Emby Player v1.0 validation" --notes "Validate x64 and licensing before publishing with stable tag v1.0."
           if ($LASTEXITCODE) { throw 'Release creation failed' }

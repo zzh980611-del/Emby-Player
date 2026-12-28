@@ -43,3 +43,6 @@ The x64 workflow now obtains mpv from MSYS2 UCRT64 using the package manager to 
 
 ## v0.4.2 home responsiveness
 Home and library requests release the action gate immediately, use cancellable page-scoped operations, show progress and per-section errors, and limit list payloads/artwork. The Windows smoke now also uses an injected local HTTP fixture to exercise slow home requests, settings navigation, cancellation, partial API failure, successful home and library rendering. Real Emby server and crash logs remain necessary to diagnose any machine-specific failure.
+
+## Version 1.0
+Version numbering starts at 1.0 and advances 1.1–1.9, 2.0–2.9, etc. Only x64 is built. Startup restore, home and detail fetching no longer hold the global UI action gate; obsolete requests cancel on navigation. Automatic update checks are non-modal and only notify of stable releases. Home and detail regression tests use a deliberately slow/failing local fake server. Real-server crash diagnosis still requires the affected PC's startup.log. Existing account/settings format is preserved.

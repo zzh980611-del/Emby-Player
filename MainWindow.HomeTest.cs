@@ -38,6 +38,15 @@ public sealed partial class MainWindow {
             if(!settingsOpened||selectedSection!="settings")throw new InvalidOperationException("Settings blocked by loading home");
             await pending.WaitAsync(TimeSpan.FromSeconds(3));
             if(fixture.Cancelled==0)throw new InvalidOperationException("Home requests not cancelled");
+            // A slow detail request must also release the action gate and cancel on navigation.
+            var sample=new MediaItem(System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>("{\"Id\":\"fixture-movie\",\"Name\":\"Test movie\",\"Type\":\"Movie\",\"MediaType\":\"Video\"}"));
+            int cancelledBefore=fixture.Cancelled;
+            await Safe(()=>OpenItem(sample));
+            if(busy)throw new InvalidOperationException("Detail action held global gate");
+            await Safe(()=>{RenderSettings();return Task.CompletedTask;});
+            for(int i=0;i<30&&fixture.Cancelled<=cancelledBefore;i++)await Task.Delay(50);
+            if(fixture.Cancelled<=cancelledBefore)throw new InvalidOperationException("Detail request not cancelled");
+            if(AppVersion.Normalize(new Version(1,0))!=AppVersion.Normalize(new Version(1,0,0,0))||AppVersion.Normalize(new Version(2,0))<=AppVersion.Normalize(new Version(1,9)))throw new InvalidOperationException("Version ordering failed");
             fixture.Slow=false;fixture.FailMovies=true;
             await Safe(()=>Navigate(home,false));
             await homeLoadTask.WaitAsync(TimeSpan.FromSeconds(8));

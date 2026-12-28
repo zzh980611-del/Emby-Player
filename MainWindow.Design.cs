@@ -80,7 +80,9 @@ public sealed partial class MainWindow {
             host.Children.Add(Row(new ProgressRing{IsActive=true,Width=20,Height=20},Text("正在加载"+label)));
             try{
                 using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);deadline.CancelAfter(TimeSpan.FromSeconds(12));
+                StartupLog.Write("Home request started: "+section);
                 var result=await client.Browse("",section,"",0,section=="resume"?"DatePlayed":"DateCreated",true,deadline.Token,18);
+                StartupLog.Write("Home request completed: "+section+" ("+result.Items.Length+" items)");
                 if(!ActiveView(client,ct))return;
                 host.Children.Clear();
                 render(result.Items);

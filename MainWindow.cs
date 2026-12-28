@@ -29,7 +29,7 @@ public sealed partial class MainWindow : Window {
     readonly Stack<Nav> history=new();
     readonly DispatcherTimer timer=new(){Interval=TimeSpan.FromSeconds(1)};
     readonly SemaphoreSlim posters=new(5);
-    CancellationTokenSource? posterCts,viewLoadCts;
+    CancellationTokenSource? posterCts,viewLoadCts,startupRestoreCts;
     Task homeLoadTask=Task.CompletedTask;
     EmbyApi? api;
     MediaItem[] currentItems=Array.Empty<MediaItem>();
@@ -65,7 +65,7 @@ public sealed partial class MainWindow : Window {
     readonly string[] sortKeys={"SortName","DateCreated","ProductionYear","CommunityRating","DatePlayed"};
     record Nav(string Section,string Parent,string Search,int Start,string Sort,bool Desc);
     public MainWindow() {
-        Title="Emby Player";
+        Title="Emby Player "+AppVersion.Display;
         StartupLog.Configure(settings);
         StartupLog.Write("MainWindow constructor");
         // Use the default solid system background until the first page is loaded.
@@ -74,7 +74,7 @@ public sealed partial class MainWindow : Window {
         root.Children.Add(frame);var footer=new Grid{Margin=new Thickness(20,8,20,10)};footer.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});footer.ColumnDefinitions.Add(new(){Width=GridLength.Auto});Put(footer,status);Put(footer,cancelDownload,0,1);Grid.SetRow(footer,1);root.Children.Add(footer);cancelDownload.Click+=(_,_)=>downloadCancellation?.Cancel();
         ApplyTheme();
         try{AppWindow.Resize(new Windows.Graphics.SizeInt32(1280,820));}catch(Exception ex){StartupLog.Error("Window resize",ex);}
-        AppWindow.Closing+=async (_,e)=>{if(closing)return;e.Cancel=true;closing=true;timer.Stop();CancelViewLoad();posterCts?.Cancel();downloadCancellation?.Cancel();while(busy)await Task.Delay(100);await StopPlayback();api?.Dispose();Close();};
+        AppWindow.Closing+=async (_,e)=>{if(closing)return;e.Cancel=true;closing=true;timer.Stop();startupRestoreCts?.Cancel();CancelViewLoad();posterCts?.Cancel();downloadCancellation?.Cancel();while(busy)await Task.Delay(100);await StopPlayback();api?.Dispose();Close();};
         root.SizeChanged+=(_,_)=>ResizeVideo();
         root.Loaded+=async (_,_)=>{
             if(initialized)return;initialized=true;
@@ -108,7 +108,7 @@ public sealed partial class MainWindow : Window {
             }
             try{
                 if(settings.LastAccount>=0&&settings.LastAccount<settings.Accounts.Count){
-                    await Safe(async()=>{try{await ConnectStored(settings.LastAccount);}catch(Exception ex){StartupLog.Error("Restore account",ex);status.Text="保存的登录已失效，请重新连接。";ShowLogin();}});
+                    await RestoreAtStartup(settings.LastAccount);
                 }
                 // Do not acquire the global action gate for a startup update check while browsing.
                 if(settings.CheckUpdates&&!closing)StartupLog.Write("Automatic update check deferred until home load completes");
@@ -130,7 +130,25 @@ public sealed partial class MainWindow : Window {
         busy=true;try{await action();}catch(Exception ex){StartupLog.Error("UI action",ex);status.Text="操作未完成："+ex.Message;}finally{busy=false;}
     }
     async Task CheckUpdateWhenIdle(){
-        try{await homeLoadTask;await Task.Delay(500);if(!closing&&!busy&&player==null&&pot==null)await Safe(async()=>{try{await CheckUpdate(false);}catch(Exception ex){StartupLog.Error("Automatic update check",ex);}});}catch(Exception ex){StartupLog.Error("Deferred update check",ex);}
+        try{await homeLoadTask;await Task.Delay(500);if(!closing&&!busy&&player==null&&pot==null)await CheckUpdate(false);}
+        catch(Exception ex){StartupLog.Error("Deferred update check",ex);}
+    }
+    async Task RestoreAtStartup(int index){
+        using var cts=new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        startupRestoreCts=cts;
+        var client=new EmbyApi(settings.Accounts[index].Server,settings.DeviceId);
+        var originalPage=page.Children.Count==1?page.Children[0]:null;
+        try{
+            status.Text="正在恢复服务器连接，可打开设置或手动登录";
+            await client.Restore(settings.Accounts[index],cts.Token);
+            if(closing||cts.IsCancellationRequested||busy||page.Children.Count!=1||!ReferenceEquals(originalPage,page.Children[0]))return;
+            startupRestoreCts=null;
+            await UseAccount(client,index);
+        }catch(Exception ex){
+            if(!closing&&!cts.IsCancellationRequested&&page.Children.Count==1&&ReferenceEquals(originalPage,page.Children[0])){
+                StartupLog.Error("Restore account",ex);status.Text="恢复连接失败，请手动登录或检查服务器。";
+            }else if(!closing&&page.Children.Count==1&&ReferenceEquals(originalPage,page.Children[0])&&!busy){status.Text="恢复连接已取消或超时，可手动登录。";}
+        }finally{if(ReferenceEquals(startupRestoreCts,cts))startupRestoreCts=null;if(!ReferenceEquals(api,client))client.Dispose();}
     }
     static TextBlock Text(string text,double size=14)=>new(){Text=text,FontSize=size,TextWrapping=TextWrapping.Wrap};
     Button Btn(string text,Func<Task> action){var b=new Button{Content=text};b.Click+=async (_,_)=>{try{await action();}catch(Exception ex){StartupLog.Error("Button action",ex);status.Text="操作未完成，请检查日志。";}};return b;}
@@ -181,7 +199,7 @@ public sealed partial class MainWindow : Window {
     void SwitchPage(FrameworkElement element) {
         if(player is EmbeddedPlayer n)n.Visible(element==playerPage);
         if(page.Children.Count==1&&ReferenceEquals(page.Children[0],element))return;
-        CancelViewLoad();posterCts?.Cancel();
+        startupRestoreCts?.Cancel();CancelViewLoad();posterCts?.Cancel();
         page.Children.Clear();Put(page,element);
     }
     Grid? libraryView;
@@ -245,6 +263,7 @@ public sealed partial class MainWindow : Window {
         var username=new TextBox{Header="用户名"};
         var password=new PasswordBox{Header="密码"};
         var login=ActionButton("连接 Emby",async()=>{
+            startupRestoreCts?.Cancel();
             var client=new EmbyApi(server.Text,settings.DeviceId);
             try{
                 var account=await client.Login(username.Text,password.Password);
@@ -308,12 +327,13 @@ public sealed partial class MainWindow : Window {
                 settings.Font=font.Text.Trim()==""?"Microsoft YaHei":font.Text.Trim();settings.FontSize=Bound(fontSize.Value,40,10,100);settings.SubColor=color.Text;settings.Border=Bound(border.Value,2,0,10);settings.SubPosition=Bound(subPos.Value,95,0,100);
                 settings.SubLanguages=slang.Text;settings.AudioLanguages=alang.Text;settings.OverrideAss=ass.IsChecked==true;settings.Hardware=hardware.IsChecked==true;settings.Passthrough=spdif.IsChecked==true;settings.Exclusive=exclusive.IsChecked==true;settings.Sdr=sdr.IsChecked==true;settings.AutoNext=autoNext.IsChecked==true;settings.CacheMiB=(int)Bound(cache.Value,256,64,4096);Save();status.Text="设置已保存，下次播放生效。";
             }),
-            Text("PotPlayer 必须自行安装；其远程播放使用带令牌的媒体链接，无法可靠读取进度。仅在可信服务器和本机上使用。",12));
+            Text("PotPlayer 必须自行安装；其远程播放使用带令牌的媒体链接，无法可靠读取进度。仅在可信服务器和本机上使用。",12),Text("关于",20),Text("Emby Player "+AppVersion.Display+" · Windows x64"),ActionButton("检查更新",()=>CheckUpdate(true)));
         var grouped=GroupSettings(form);grouped.MaxWidth=760;grouped.HorizontalAlignment=HorizontalAlignment.Stretch;grouped.Margin=new Thickness(24,12,24,32);SwitchPage(Scroll(grouped));
     }
     static double Bound(double v,double fallback,double min,double max)=>Math.Clamp(double.IsFinite(v)?v:fallback,min,max);
     async Task ConnectStored(int i) {
         if(i<0||i>=settings.Accounts.Count)throw new InvalidOperationException("请选择保存的账户");
+        startupRestoreCts?.Cancel();
         var a=new EmbyApi(settings.Accounts[i].Server,settings.DeviceId);
         try{await a.Restore(settings.Accounts[i]);await UseAccount(a,i);}catch{if(api!=a)a.Dispose();throw;}
     }
@@ -329,8 +349,16 @@ public sealed partial class MainWindow : Window {
     async Task OpenItem(MediaItem selected) {
         if(api==null)return;
         if(!selected.Playable){await Navigate(new("folder",selected.Id,"",0,selected.Type=="Season"?"IndexNumber":"SortName",false));heading.Text=selected.Name;return;}
-        var item=await api.Detail(selected.Id);
-        var choices=await api.Sources(item);
+        var client=api;
+        SwitchPage(Scroll(Col(Text(selected.Label,28),new ProgressRing{IsActive=true,Width=24,Height=24,HorizontalAlignment=HorizontalAlignment.Left},Text("正在加载影片信息，可切换页面。"))));
+        var ct=BeginViewLoad();
+        _=LoadDetail(client,selected,ct);
+    }
+    async Task LoadDetail(EmbyApi client,MediaItem selected,CancellationToken ct){
+        try{
+        var item=await client.Detail(selected.Id,ct);
+        var choices=await client.Sources(item,ct);
+        if(!ActiveView(client,ct))return;
         var version=new ComboBox{Header="媒体版本",ItemsSource=choices,SelectedIndex=choices.Length>0?0:-1,HorizontalAlignment=HorizontalAlignment.Stretch};
         var q=new ComboBox{Header="画质 / 码率",ItemsSource=Quality.Options(settings),SelectedIndex=Math.Clamp(settings.Quality,0,Quality.All.Length)};
         var mode=Select("内置播放器","独立 mpv","PotPlayer");mode.Header="播放方式";mode.SelectedIndex=Math.Clamp(settings.Mode,0,2);
@@ -347,6 +375,7 @@ public sealed partial class MainWindow : Window {
         more.Margin=new Thickness(12,12,12,32);
         var view=Col(ActionButton("‹ 返回",()=>Navigate(current,false)),hero,more);
         SwitchPage(Scroll(view));status.Text=item.Label;
+        }catch(Exception ex){if(ActiveView(client,ct)){StartupLog.Error("Media detail",ex);ShowLoadError(current,ExplainLoadError(ex));}}
     }
     static string MediaDescription(JsonElement s) {
         var streams=s.A("MediaStreams");

@@ -24,3 +24,5 @@ v0.4.1: x64 only; test libmpv worker initialization, private pipe, decoded video
 Native runtime: inspect mpv-runtime-manifest.json for missing required imports (must be empty), run the worker --probe without MSYS2 installed, and test both packaged executables on a clean Windows x64 machine. Dynamic optional dependencies and GPU drivers require separate verification.
 
 v0.4.2: Verify slow and disconnected servers, rapid home/library/settings switching, partial failure, retry and actual artwork loading. CI fixture intentionally delays requests, cancels via settings, injects a failed movie request and then verifies successful home/library. No actual server credentials are used in CI.
+
+1.0: verify startup with unreachable saved server, navigation to settings while home/detail loading, cancelled stale requests, partial failure and retry, ordinary media-library browsing. Validate online-update version comparisons 1.0 vs 1.0.0.0 and 1.9 vs 2.0. No release until mandatory smoke tests pass.

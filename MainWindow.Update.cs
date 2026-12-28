@@ -9,7 +9,7 @@ namespace EmbyPlayer;
 public sealed partial class MainWindow {
     async Task CheckUpdate(bool manual){
         using var http=new HttpClient{Timeout=TimeSpan.FromSeconds(20)};
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("EmbyPlayer/0.4.2");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("EmbyPlayer/"+AppVersion.Display);
         using var response=await http.GetAsync("https://api.github.com/repos/zzh980611-del/Emby-Player/releases/latest");
         if(response.StatusCode==System.Net.HttpStatusCode.NotFound){if(manual)status.Text="暂无正式发行版";return;}
         response.EnsureSuccessStatusCode();
@@ -18,8 +18,9 @@ public sealed partial class MainWindow {
         if(release.B("draft")||release.B("prerelease"))return;
         var tag=release.S("tag_name");
         if(!Version.TryParse(tag.TrimStart('v'),out var latest)){if(manual)status.Text="无法识别正式版本号";return;}
-        var current=typeof(MainWindow).Assembly.GetName().Version??new Version(0,3,1);
-        if(latest<=new Version(current.Major,current.Minor,current.Build)){if(manual)status.Text="已是最新版本";return;}
+        var current=AppVersion.Current;
+        if(AppVersion.Normalize(latest)<=AppVersion.Normalize(current)){if(manual)status.Text="已是最新版本";return;}
+        if(!manual){if(!closing&&player==null&&pot==null&&!busy)status.Text="发现新版 "+tag+"，可在设置中检查更新。";return;}
         var arch=RuntimeInformation.ProcessArchitecture==Architecture.X86?"x86":"x64";
         var portable=File.Exists(Path.Combine(AppContext.BaseDirectory,"portable.marker"));
         var name=portable?$"EmbyPlayer-Portable-{arch}.zip":$"EmbyPlayer-Setup-{arch}.exe";
@@ -30,7 +31,7 @@ public sealed partial class MainWindow {
             if(!url.StartsWith("https://github.com/zzh980611-del/Emby-Player/releases/download/",StringComparison.Ordinal))throw new InvalidOperationException("缺少可信发行文件："+file);
             return url;
         }
-        var dialog=new ContentDialog{XamlRoot=root.XamlRoot,Title="发现新版本 "+tag,Content=Text("当前版本："+current+"\n"+name+"\n"+release.S("body")),PrimaryButtonText="下载更新",CloseButtonText="稍后"};
+        var dialog=new ContentDialog{XamlRoot=root.XamlRoot,Title="发现新版本 "+tag,Content=Text("当前版本："+AppVersion.Display+"\n"+name+"\n"+release.S("body")),PrimaryButtonText="下载更新",CloseButtonText="稍后"};
         if(await dialog.ShowAsync()!=ContentDialogResult.Primary)return;
         var sums=await http.GetStringAsync(Url("SHA256SUMS.txt"));
         var expected=sums.Split('\n').Select(x=>x.Trim().Split(' ',StringSplitOptions.RemoveEmptyEntries)).FirstOrDefault(x=>x.Length==2&&x[1]==name)?[0];
