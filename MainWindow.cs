@@ -1,0 +1,258 @@
+using Microsoft.UI;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using System.Diagnostics;
+using System.Globalization;
+using System.Text.Json;
+using Windows.Storage.Pickers;
+using Windows.Storage.Streams;
+
+namespace EmbyPlayer;
+public sealed partial class MainWindow : Window {
+    readonly Settings settings=Settings.Load();
+    readonly Grid root=new();
+    readonly Grid frame=new();
+    readonly TextBlock status=new(){TextWrapping=TextWrapping.Wrap,FontSize=12,Opacity=.8};
+    readonly TextBlock heading=new(){FontSize=26,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold};
+    readonly TextBox query=new(){PlaceholderText="搜索电影、剧集",MinWidth=190};
+    readonly ComboBox sort=new(){Width=130};
+    readonly ComboBox order=new(){Width=110};
+    readonly Grid page=new();
+    readonly GridView gallery=new(){IsItemClickEnabled=true,SelectionMode=ListViewSelectionMode.None};
+    readonly Button prev=new(){Content="上一页"},next=new(){Content="下一页"};
+    readonly TextBlock pageInfo=new(){VerticalAlignment=VerticalAlignment.Center};
+    readonly Stack<Nav> history=new();
+    readonly DispatcherTimer timer=new(){Interval=TimeSpan.FromSeconds(1)};
+    readonly SemaphoreSlim posters=new(5);
+    CancellationTokenSource? posterCts;
+    EmbyApi? api;
+    MediaItem[] currentItems=Array.Empty<MediaItem>();
+    Nav current=new("views","","",0,"SortName",false);
+    int total;
+    bool initialized,busy,ticking,closing,loading;
+    readonly Grid playerPage=new();
+    readonly Border videoHost=new(){Background=new SolidColorBrush(Colors.Black)};
+    readonly TextBlock playingTitle=new(){FontSize=20,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold};
+    readonly TextBlock clock=new(){Text="00:00 / 00:00",VerticalAlignment=VerticalAlignment.Center};
+    readonly TextBlock statistics=new(){TextWrapping=TextWrapping.Wrap,FontSize=12};
+    readonly Slider progress=new(){Minimum=0,Maximum=1,StepFrequency=.2,IsEnabled=false};
+    readonly Button pauseButton=new(){Content="暂停 / 继续"};
+    readonly ComboBox audioTracks=new(){MinWidth=170},subTracks=new(){MinWidth=170},secondaryTracks=new(){MinWidth=170};
+    readonly ComboBox chapterBox=new(){MinWidth=170};
+    readonly ComboBox qualityBox=new(){ItemsSource=Quality.All,MinWidth=150};
+    readonly ComboBox versionBox=new(){MinWidth=160};
+    readonly ComboBox playerMode=new(){MinWidth=120};
+    readonly Slider volume=new(){Minimum=0,Maximum=100,Value=100,Width=115};
+    readonly TextBlock playerNotice=new(){TextWrapping=TextWrapping.Wrap,Opacity=.8};
+    readonly List<string> loadedSubs=new();
+    bool updatingControls,started,autoNextPending,fullscreen;
+    double position,duration,resumeAt;
+    DateTime opened,reported;
+    Playback? playback;
+    MediaItem? playingItem;
+    StreamChoice? playingVersion;
+    StreamChoice[] versions=Array.Empty<StreamChoice>();
+    MediaItem[] playQueue=Array.Empty<MediaItem>();
+    IPlayer? player;
+    Process? pot;
+    int playingMode;
+    readonly string[] sortKeys={"SortName","DateCreated","ProductionYear","CommunityRating","DatePlayed"};
+    record Nav(string Section,string Parent,string Search,int Start,string Sort,bool Desc);
+    public MainWindow() {
+        Title="Emby Player";
+        SystemBackdrop=new MicaBackdrop();
+        root.RowDefinitions.Add(new(){Height=new GridLength(1,GridUnitType.Star)});
+        root.RowDefinitions.Add(new(){Height=GridLength.Auto});
+        root.Children.Add(frame);Grid.SetRow(status,1);status.Margin=new Thickness(20,8,20,10);root.Children.Add(status);
+        Content=root;ApplyTheme();
+        AppWindow.Resize(new Windows.Graphics.SizeInt32(1280,820));
+        AppWindow.Closing+=async (_,e)=>{if(closing)return;e.Cancel=true;closing=true;timer.Stop();await StopPlayback();api?.Dispose();Close();};
+        root.SizeChanged+=(_,_)=>ResizeVideo();
+        root.Loaded+=async (_,_)=>{if(initialized)return;initialized=true;await Safe(async()=>{if(settings.LastAccount>=0&&settings.LastAccount<settings.Accounts.Count){try{await ConnectStored(settings.LastAccount);return;}catch{status.Text="保存的登录已失效，请重新连接。";}}ShowSettings();});};
+        timer.Tick+=async (_,_)=>await Tick();
+        BuildLibrary();BuildPlayer();ShowLibrary();timer.Start();
+    }
+    async Task Safe(Func<Task> action) {
+        if(busy||closing)return;
+        busy=true;try{await action();}catch(Exception ex){status.Text="操作未完成："+ex.Message;}finally{busy=false;}
+    }
+    static TextBlock Text(string text,double size=14)=>new(){Text=text,FontSize=size,TextWrapping=TextWrapping.Wrap};
+    static Button Btn(string text,Func<Task> action){var b=new Button{Content=text};b.Click+=async (_,_)=>await action();return b;}
+    static Button Btn(string text,Action action)=>Btn(text,()=>{action();return Task.CompletedTask;});
+    Button ActionButton(string text,Func<Task> action)=>Btn(text,()=>Safe(action));
+    static StackPanel Row(params UIElement[] elements){var p=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8};foreach(var e in elements)p.Children.Add(e);return p;}
+    static StackPanel Col(params UIElement[] elements){var p=new StackPanel{Spacing=10};foreach(var e in elements)p.Children.Add(e);return p;}
+    static ComboBox Select(params string[] items){var c=new ComboBox{ItemsSource=items,SelectedIndex=0};return c;}
+    static ScrollViewer Scroll(UIElement element)=>new(){Content=element,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};
+    static void Put(Grid g,UIElement e,int row=0,int column=0){Grid.SetRow(e,row);Grid.SetColumn(e,column);g.Children.Add(e);}
+    void Save(){try{settings.Save();}catch{status.Text="无法保存本地设置";}}
+    void ApplyTheme()=>root.RequestedTheme=settings.Theme switch{1=>ElementTheme.Light,2=>ElementTheme.Dark,_=>ElementTheme.Default};
+    void BuildLibrary() {
+        frame.ColumnDefinitions.Add(new(){Width=new GridLength(190)});
+        frame.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});
+        var nav=Col(new TextBlock{Text="Emby Player",FontSize=24,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold,Margin=new Thickness(0,6,0,16)});
+        foreach(var (title,section) in new[]{("媒体库","views"),("继续观看","resume"),("最近添加","latest"),("电影","movies"),("剧集","series"),("收藏","favorites")}) {
+            var b=ActionButton(title,()=>Navigate(new(section,"","",0,section=="latest"?"DateCreated":"SortName",section=="latest")));b.HorizontalAlignment=HorizontalAlignment.Stretch;nav.Children.Add(b);
+        }
+        nav.Children.Add(new TextBlock{Text="播放",Opacity=.65,Margin=new Thickness(0,14,0,0)});
+        nav.Children.Add(ActionButton("打开本地文件",OpenLocal));
+        nav.Children.Add(ActionButton("打开蓝光 ISO / BDMV",OpenDisc));
+        nav.Children.Add(Btn("设置 / 服务器",ShowSettings));
+        var navScroll=Scroll(nav);navScroll.Margin=new Thickness(18,18,10,10);Put(frame,navScroll);
+        page.Margin=new Thickness(12,18,18,8);Put(frame,page,0,1);
+        sort.ItemsSource=new[]{"名称","添加时间","发行年份","评分","观看时间"};sort.SelectedIndex=0;
+        order.ItemsSource=new[]{"升序","降序"};order.SelectedIndex=0;
+        sort.SelectionChanged+=async (_,_)=>{if(!loading&&api!=null&&sort.SelectedIndex>=0)await Safe(()=>Navigate(current with{Start=0,Sort=sortKeys[sort.SelectedIndex]},false));};
+        order.SelectionChanged+=async (_,_)=>{if(!loading&&api!=null)await Safe(()=>Navigate(current with{Start=0,Desc=order.SelectedIndex==1},false));};
+        gallery.ItemClick+=async (_,e)=>{if(e.ClickedItem is FrameworkElement card&&card.Tag is MediaItem item)await Safe(()=>OpenItem(item));};
+        prev.Click+=async (_,_)=>await Safe(()=>Navigate(current with{Start=Math.Max(0,current.Start-60)},false));
+        next.Click+=async (_,_)=>await Safe(()=>Navigate(current with{Start=current.Start+60},false));
+        query.KeyDown+=async (_,e)=>{if(e.Key==Windows.System.VirtualKey.Enter)await Safe(Search);};
+    }
+    Task Search()=>Navigate(new("search",current.Section=="folder"?current.Parent:"",query.Text.Trim(),0,"SortName",false));
+    void SwitchPage(UIElement element) {
+        if(player is NativePlayer n)n.Visible(element==playerPage);
+        page.Children.Clear();Put(page,element);
+    }
+    void ShowLibrary() {
+        var g=new Grid{RowSpacing=12};
+        g.RowDefinitions.Add(new(){Height=GridLength.Auto});g.RowDefinitions.Add(new(){Height=GridLength.Auto});
+        g.RowDefinitions.Add(new(){Height=new GridLength(1,GridUnitType.Star)});g.RowDefinitions.Add(new(){Height=GridLength.Auto});
+        var tools=Row(Btn("返回",()=>Safe(GoBack)),query,ActionButton("搜索",Search),sort,order);
+        Put(g,heading);Put(g,tools,1);
+        // Reparent persistent controls from previous temporary layout.
+        Put(g,gallery,2);Put(g,Row(prev,pageInfo,next),3);
+        SwitchPage(g);
+    }
+    void Detach(FrameworkElement element) {if(element.Parent is Panel p)p.Children.Remove(element);}
+    void RebuildLibrary() {
+        foreach(var e in new FrameworkElement[]{heading,query,sort,order,gallery,prev,pageInfo,next})Detach(e);
+        ShowLibrary();
+    }
+    async Task GoBack(){if(history.Count>0)await Navigate(history.Pop(),false);else await Navigate(new("views","","",0,"SortName",false),false);}
+    async Task Navigate(Nav nav,bool push=true) {
+        if(api==null){ShowSettings();return;}
+        if(player!=null||pot!=null)await StopPlayback();
+        var result=await api.Browse(nav.Parent,nav.Section,nav.Search,nav.Start,nav.Sort,nav.Desc);
+        if(push&&nav!=current)history.Push(current);
+        current=nav;currentItems=result.Items;total=result.Total;
+        loading=true;try{sort.SelectedIndex=Math.Max(0,Array.IndexOf(sortKeys,nav.Sort));order.SelectedIndex=nav.Desc?1:0;query.Text=nav.Search;}finally{loading=false;}
+        heading.Text=nav.Section switch{"views"=>"媒体库","resume"=>"继续观看","latest"=>"最近添加","movies"=>"电影","series"=>"剧集","favorites"=>"收藏","search"=>"搜索："+nav.Search,_=>"浏览"};
+        prev.IsEnabled=nav.Start>0;next.IsEnabled=nav.Start+currentItems.Length<total&&currentItems.Length>0;
+        pageInfo.Text=total==0?"没有内容":$"{nav.Start+1}–{nav.Start+currentItems.Length} / {total}";
+        posterCts?.Cancel();posterCts?.Dispose();posterCts=new();var ct=posterCts.Token;
+        gallery.Items.Clear();
+        foreach(var item in currentItems){
+            var image=new Image{Stretch=Stretch.UniformToFill,Width=142,Height=206};
+            var poster=new Border{CornerRadius=new CornerRadius(7),Background=new SolidColorBrush(ColorHelper.FromArgb(255,36,36,36)),Child=image,Width=142,Height=206};
+            var name=new TextBlock{Text=item.Label,TextTrimming=TextTrimming.CharacterEllipsis,MaxLines=2,TextWrapping=TextWrapping.Wrap,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold};
+            var meta=Text((item.Data.N("ProductionYear")>0?item.Data.N("ProductionYear")+" · ":"")+item.Type,12);meta.Opacity=.65;
+            var card=Col(poster,name,meta);card.Tag=item;card.Width=150;card.Margin=new Thickness(4);gallery.Items.Add(card);
+            _=LoadPoster(api,item,image,ct);
+        }
+        RebuildLibrary();status.Text="已连接 · "+currentItems.Length+" 项";
+    }
+    async Task LoadPoster(EmbyApi client,MediaItem item,Image image,CancellationToken ct) {
+        try{await posters.WaitAsync(ct);try{var bytes=await client.Poster(item.Id);if(ct.IsCancellationRequested||bytes.Length==0)return;
+            using var stream=new InMemoryRandomAccessStream();using var writer=new DataWriter(stream);writer.WriteBytes(bytes);await writer.StoreAsync();writer.DetachStream();stream.Seek(0);
+            var bitmap=new BitmapImage();await bitmap.SetSourceAsync(stream);if(!ct.IsCancellationRequested)image.Source=bitmap;
+        }finally{posters.Release();}}catch{}
+    }
+    void ShowSettings() {
+        if(player!=null||pot!=null){_=Safe(async()=>{await StopPlayback();RenderSettings();});return;}RenderSettings();
+    }
+    void RenderSettings() {
+        var server=new TextBox{Header="服务器地址",PlaceholderText="https://emby.example.com",Text=api?.Server??""};
+        var username=new TextBox{Header="账号"};var password=new PasswordBox{Header="密码"};
+        var accountList=new ComboBox{Header="已保存的服务器",ItemsSource=settings.Accounts.Select(a=>a.User+" · "+a.Server).ToArray(),SelectedIndex=settings.LastAccount};
+        var theme=Select("跟随系统","浅色","深色");theme.SelectedIndex=Math.Clamp(settings.Theme,0,2);theme.Header="主题";
+        theme.SelectionChanged+=(_,_)=>{settings.Theme=theme.SelectedIndex;ApplyTheme();Save();};
+        var mode=Select("内置 libmpv","独立 mpv","PotPlayer");mode.Header="默认播放器";mode.SelectedIndex=Math.Clamp(settings.Mode,0,2);
+        mode.SelectionChanged+=(_,_)=>{settings.Mode=mode.SelectedIndex;Save();};
+        var mpvPath=new TextBox{Header="mpv.exe 路径（留空使用随附版本）",Text=settings.MpvPath};
+        var potPath=new TextBox{Header="PotPlayer 程序路径",Text=settings.PotPath};
+        var font=new TextBox{Header="字幕字体",Text=settings.Font};var fontSize=new NumberBox{Header="字幕字号",Value=settings.FontSize,Minimum=10,Maximum=100};
+        var color=new TextBox{Header="字幕颜色 #AARRGGBB",Text=settings.SubColor};var border=new NumberBox{Header="描边",Value=settings.Border,Minimum=0,Maximum=10};
+        var subPos=new NumberBox{Header="字幕垂直位置（%）",Value=settings.SubPosition,Minimum=0,Maximum=100};
+        var slang=new TextBox{Header="首选字幕语言（逗号分隔）",Text=settings.SubLanguages};var alang=new TextBox{Header="首选音轨语言",Text=settings.AudioLanguages};
+        var ass=new CheckBox{Content="强制覆盖 ASS 样式",IsChecked=settings.OverrideAss};
+        var hardware=new CheckBox{Content="优先硬件解码",IsChecked=settings.Hardware};
+        var spdif=new CheckBox{Content="HDMI 无损音频直通",IsChecked=settings.Passthrough};
+        var exclusive=new CheckBox{Content="WASAPI 独占输出",IsChecked=settings.Exclusive};
+        var sdr=new CheckBox{Content="HDR 转 SDR",IsChecked=settings.Sdr};
+        var autoNext=new CheckBox{Content="自动播放当前列表下一集",IsChecked=settings.AutoNext};
+        var cache=new NumberBox{Header="预读缓存 MiB",Value=settings.CacheMiB,Minimum=64,Maximum=4096};
+        var q=new ComboBox{Header="默认画质",ItemsSource=Quality.All,SelectedIndex=Math.Clamp(settings.Quality,0,Quality.All.Length-1)};
+        var form=Col(Text("设置",28),Text("服务器与账户",20),accountList,
+            Row(ActionButton("连接已保存账户",async()=>{await ConnectStored(accountList.SelectedIndex);}),ActionButton("移除此账户",async()=>{
+                int i=accountList.SelectedIndex;if(i<0)return;if(i==settings.LastAccount){await StopPlayback();api?.Dispose();api=null;settings.LastAccount=-1;}else if(i<settings.LastAccount)settings.LastAccount--;settings.Accounts.RemoveAt(i);Save();RenderSettings();})),
+            server,username,password,ActionButton("登录 / 添加服务器",async()=>{var a=new EmbyApi(server.Text,settings.DeviceId);try{var account=await a.Login(username.Text,password.Password);password.Password="";int i=settings.Accounts.FindIndex(x=>x.Server==account.Server&&x.UserId==account.UserId);if(i<0){i=settings.Accounts.Count;settings.Accounts.Add(account);}else settings.Accounts[i]=account;await UseAccount(a,i);}catch{if(api!=a)a.Dispose();throw;}}),
+            Text("外观与播放",20),theme,mode,mpvPath,ActionButton("浏览 mpv.exe",async()=>{var p=await PickFile(".exe");if(p!=null)mpvPath.Text=p;}),
+            potPath,ActionButton("浏览 PotPlayer",async()=>{var p=await PickFile(".exe");if(p!=null)potPath.Text=p;}),
+            q,cache,hardware,spdif,exclusive,sdr,autoNext,Text("字幕",20),font,fontSize,color,border,subPos,slang,alang,ass,
+            Btn("保存播放设置",()=>{
+                if(!System.Text.RegularExpressions.Regex.IsMatch(color.Text,@"^#[0-9a-fA-F]{8}$")){status.Text="字幕颜色必须是 #AARRGGBB";return;}
+                settings.Mode=mode.SelectedIndex;settings.MpvPath=mpvPath.Text.Trim();settings.PotPath=potPath.Text.Trim();settings.Quality=q.SelectedIndex;
+                settings.Font=font.Text.Trim()==""?"Microsoft YaHei":font.Text.Trim();settings.FontSize=Bound(fontSize.Value,40,10,100);settings.SubColor=color.Text;settings.Border=Bound(border.Value,2,0,10);settings.SubPosition=Bound(subPos.Value,95,0,100);
+                settings.SubLanguages=slang.Text;settings.AudioLanguages=alang.Text;settings.OverrideAss=ass.IsChecked==true;settings.Hardware=hardware.IsChecked==true;settings.Passthrough=spdif.IsChecked==true;settings.Exclusive=exclusive.IsChecked==true;settings.Sdr=sdr.IsChecked==true;settings.AutoNext=autoNext.IsChecked==true;settings.CacheMiB=(int)Bound(cache.Value,256,64,4096);Save();status.Text="设置已保存，下次播放生效。";
+            }),
+            Text("PotPlayer 必须自行安装；其远程播放使用带令牌的媒体链接，无法可靠读取进度。仅在可信服务器和本机上使用。",12));
+        form.MaxWidth=690;form.HorizontalAlignment=HorizontalAlignment.Left;SwitchPage(Scroll(form));
+    }
+    static double Bound(double v,double fallback,double min,double max)=>Math.Clamp(double.IsFinite(v)?v:fallback,min,max);
+    async Task ConnectStored(int i) {
+        if(i<0||i>=settings.Accounts.Count)throw new InvalidOperationException("请选择保存的账户");
+        var a=new EmbyApi(settings.Accounts[i].Server,settings.DeviceId);
+        try{await a.Restore(settings.Accounts[i]);await UseAccount(a,i);}catch{if(api!=a)a.Dispose();throw;}
+    }
+    async Task UseAccount(EmbyApi client,int index){
+        await StopPlayback();posterCts?.Cancel();api?.Dispose();api=client;settings.LastAccount=index;Save();history.Clear();
+        await Navigate(new("views","","",0,"SortName",false),false);
+    }
+    async Task<string?> PickFile(params string[] types) {
+        var picker=new FileOpenPicker();WinRT.Interop.InitializeWithWindow.Initialize(picker,WinRT.Interop.WindowNative.GetWindowHandle(this));foreach(var t in types)picker.FileTypeFilter.Add(t);
+        return (await picker.PickSingleFileAsync())?.Path;
+    }
+    async Task<string?> PickFolder(){var p=new FolderPicker();p.FileTypeFilter.Add("*");WinRT.Interop.InitializeWithWindow.Initialize(p,WinRT.Interop.WindowNative.GetWindowHandle(this));return (await p.PickSingleFolderAsync())?.Path;}
+    async Task OpenItem(MediaItem selected) {
+        if(api==null)return;
+        if(!selected.Playable){await Navigate(new("folder",selected.Id,"",0,"SortName",false));heading.Text=selected.Name;return;}
+        var item=await api.Detail(selected.Id);
+        var choices=await api.Sources(item);
+        var version=new ComboBox{Header="影片版本",ItemsSource=choices,SelectedIndex=choices.Length>0?0:-1,HorizontalAlignment=HorizontalAlignment.Stretch};
+        var q=new ComboBox{Header="画质 / 码率",ItemsSource=Quality.All,SelectedIndex=Math.Clamp(settings.Quality,0,Quality.All.Length-1)};
+        var mode=Select("内置播放器","独立 mpv","PotPlayer");mode.Header="播放方式";mode.SelectedIndex=Math.Clamp(settings.Mode,0,2);
+        var resume=new CheckBox{Content="从 "+FormatTime(item.Resume/(double)TimeSpan.TicksPerSecond)+" 继续观看",IsChecked=item.Resume>0,IsEnabled=item.Resume>0};
+        var info=Text("");void UpdateInfo(){if(version.SelectedItem is StreamChoice s)info.Text=MediaDescription(s.Data);}
+        version.SelectionChanged+=(_,_)=>UpdateInfo();UpdateInfo();
+        var favorite=ActionButton(item.Favorite?"取消收藏":"添加收藏",async()=>{await api.Favorite(item);status.Text="收藏已更新；重新打开影片可查看状态。";});
+        // Dialog already owns the current Safe operation; these actions must not call Safe again.
+        var fav=Btn(item.Favorite?"取消收藏":"添加收藏",async()=>{try{await api.Favorite(item);status.Text="收藏已更新";}catch{status.Text="收藏更新失败";}});
+        var played=Btn(item.Data.P("UserData").B("Played")?"标记未观看":"标记已观看",async()=>{try{await api.Played(item);status.Text="观看状态已更新";}catch{status.Text="观看状态更新失败";}});
+        var panel=Col(Text(item.Data.S("Overview")),version,info,q,mode,resume,Row(fav,played));
+        var dialog=new ContentDialog{XamlRoot=root.XamlRoot,Title=item.Label,Content=Scroll(panel),PrimaryButtonText="播放",SecondaryButtonText="下载原始文件",CloseButtonText="关闭",DefaultButton=ContentDialogButton.Primary,IsPrimaryButtonEnabled=choices.Length>0,IsSecondaryButtonEnabled=choices.Length>0};
+        var response=await dialog.ShowAsync();
+        if(version.SelectedItem is not StreamChoice chosen)return;
+        if(response==ContentDialogResult.Secondary){await Download(item,chosen);return;}
+        if(response==ContentDialogResult.Primary){playQueue=currentItems.Where(x=>x.Playable).ToArray();await StartRemote(item,chosen,choices,(Quality)q.SelectedItem,mode.SelectedIndex,resume.IsChecked==true?item.Resume/(double)TimeSpan.TicksPerSecond:0);}
+    }
+    static string MediaDescription(JsonElement s) {
+        var streams=s.A("MediaStreams");
+        var lines=streams.Where(x=>x.S("Type") is "Video" or "Audio" or "Subtitle").Select(x=>string.Join(" · ",new[]{x.S("Type"),x.S("DisplayTitle"),x.S("Codec"),x.S("Profile"),x.S("VideoRange"),x.S("VideoRangeType"),x.S("Language"),x.N("Width")>0?x.N("Width")+"×"+x.N("Height"):""}.Where(v=>v!="")));
+        return string.Join("\n",new[]{s.S("Container")+" · "+(s.N("Bitrate")/1000000.0).ToString("0.#")+" Mbps · "+(s.N("Size")/1073741824.0).ToString("0.#")+" GiB"}.Concat(lines));
+    }
+    async Task Download(MediaItem item,StreamChoice source) {
+        if(api==null)return;
+        var p=new FileSavePicker();WinRT.Interop.InitializeWithWindow.Initialize(p,WinRT.Interop.WindowNative.GetWindowHandle(this));
+        string ext=source.Data.S("Container").Split(',')[0];if(!System.Text.RegularExpressions.Regex.IsMatch(ext,"^[a-zA-Z0-9]{1,8}$"))ext="mkv";
+        p.FileTypeChoices.Add("原始媒体文件",new List<string>{"."+ext});p.SuggestedFileName=string.Concat(item.Name.Select(c=>Path.GetInvalidFileNameChars().Contains(c)?'_':c));var file=await p.PickSaveFileAsync();if(file==null)return;
+        status.Text="正在下载原始文件…";
+        try{await api.Download(item,source,file.Path,new Progress<long>(n=>status.Text=$"已下载 {n/1048576.0:0.0} MiB"));status.Text="下载完成，可使用本地文件播放。";}catch{status.Text="下载未完成，目标文件可能不完整。";throw;}
+    }
+    static string FormatTime(double t){var time=TimeSpan.FromSeconds(Math.Clamp(t,0,36000000));return time.TotalHours>=1?$"{(int)time.TotalHours:00}:{time.Minutes:00}:{time.Seconds:00}":$"{time.Minutes:00}:{time.Seconds:00}";}
+
+// Continued in MainWindow.Playback.cs
+}
