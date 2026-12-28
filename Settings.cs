@@ -7,6 +7,7 @@ public sealed class Account {
     public string User { get; set; } = "";
     public string UserId { get; set; } = "";
     public string Secret { get; set; } = "";
+    [System.Text.Json.Serialization.JsonIgnore]
     public string Token { get { try { return Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(Secret), null, DataProtectionScope.CurrentUser)); } catch { return ""; } } }
     public void SetToken(string token) => Secret = Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(token), null, DataProtectionScope.CurrentUser));
 }

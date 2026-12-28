@@ -1,0 +1,133 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+namespace EmbyPlayer;
+
+internal interface IPlayer : IAsyncDisposable {
+    Task Command(params string[] args);
+    Task<string> Get(string name);
+    bool Exited {get;}
+}
+internal record Track(string Id,string Label) {public override string ToString()=>Label;}
+internal static class PlayerOptions {
+    public static string Num(double v)=>v.ToString("0.###",CultureInfo.InvariantCulture);
+    public static Dictionary<string,string> Build(Settings s)=>new() {
+        ["vo"]="gpu-next",["gpu-api"]="d3d11",["hwdec"]=s.Hardware?"auto-safe":"no",
+        ["idle"]="yes",["keep-open"]="yes",["cache"]="yes",["demuxer-max-bytes"]=Math.Clamp(s.CacheMiB,64,4096)+"MiB",
+        ["sub-auto"]="fuzzy",["slang"]=s.SubLanguages,["alang"]=s.AudioLanguages,
+        ["sub-font"]=s.Font,["sub-font-size"]=Num(s.FontSize),["sub-color"]=s.SubColor,
+        ["sub-border-size"]=Num(s.Border),["sub-pos"]=Num(s.SubPosition),["sub-ass-override"]=s.OverrideAss?"force":"yes",
+        ["audio-spdif"]=s.Passthrough?"ac3,eac3,dts,dts-hd,truehd":"",
+        ["audio-exclusive"]=s.Exclusive?"yes":"no",["ao"]="wasapi",
+        ["target-colorspace-hint"]="auto",["target-trc"]=s.Sdr?"bt.1886":"auto",
+        ["save-position-on-quit"]="no",["osc"]="no",["input-default-bindings"]="no"
+    };
+    public static double Number(string v)=>double.TryParse(v,NumberStyles.Float,CultureInfo.InvariantCulture,out var n)&&double.IsFinite(n)?n:0;
+    public static bool Yes(string v)=>v is "yes" or "true";
+    public static async Task<Track[]> Tracks(IPlayer player,string type) {
+        var list=new List<Track>();var count=(int)Math.Clamp(Number(await player.Get("track-list/count")),0,256);
+        for(int i=0;i<count;i++) {
+            var prefix="track-list/"+i+"/";
+            if(await player.Get(prefix+"type")!=type)continue;
+            var id=await player.Get(prefix+"id");var lang=await player.Get(prefix+"lang");var title=await player.Get(prefix+"title");var codec=await player.Get(prefix+"codec");
+            if(id!="")list.Add(new(id,string.Join(" · ",new[]{id,lang,title,codec}.Where(x=>x!=""))));
+        }return list.ToArray();
+    }
+}
+internal sealed class NativePlayer : IPlayer {
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern nint CreateWindowExW(uint ex,string cls,string title,uint style,int x,int y,int w,int h,nint parent,nint menu,nint instance,nint param);
+    [DllImport("user32.dll")]static extern bool MoveWindow(nint hwnd,int x,int y,int w,int h,bool repaint);
+    [DllImport("user32.dll")]static extern bool DestroyWindow(nint hwnd);
+    [DllImport("user32.dll")]static extern bool ShowWindow(nint hwnd,int cmd);
+    [DllImport("mpv-2.dll",CallingConvention=CallingConvention.Cdecl)]static extern nint mpv_create();
+    [DllImport("mpv-2.dll",CallingConvention=CallingConvention.Cdecl)]static extern int mpv_initialize(nint ctx);
+    [DllImport("mpv-2.dll",CallingConvention=CallingConvention.Cdecl)]static extern int mpv_set_option_string(nint ctx,[MarshalAs(UnmanagedType.LPUTF8Str)]string name,[MarshalAs(UnmanagedType.LPUTF8Str)]string value);
+    [DllImport("mpv-2.dll",CallingConvention=CallingConvention.Cdecl)]static extern int mpv_command(nint ctx,nint args);
+    [DllImport("mpv-2.dll",CallingConvention=CallingConvention.Cdecl)]static extern nint mpv_get_property_string(nint ctx,[MarshalAs(UnmanagedType.LPUTF8Str)]string name);
+    [DllImport("mpv-2.dll",CallingConvention=CallingConvention.Cdecl)]static extern nint mpv_error_string(int code);
+    [DllImport("mpv-2.dll",CallingConvention=CallingConvention.Cdecl)]static extern void mpv_free(nint p);
+    [DllImport("mpv-2.dll",CallingConvention=CallingConvention.Cdecl)]static extern void mpv_terminate_destroy(nint ctx);
+    nint hwnd,ctx;
+    static NativePlayer() {
+        NativeLibrary.SetDllImportResolver(typeof(NativePlayer).Assembly,(name,assembly,search)=>{
+            if(name!="mpv-2.dll")return 0;
+            foreach(var file in new[]{"mpv-2.dll","libmpv-2.dll",Path.Combine("mpv","mpv-2.dll"),Path.Combine("mpv","libmpv-2.dll")}) {
+                var path=Path.Combine(AppContext.BaseDirectory,file);if(File.Exists(path)&&NativeLibrary.TryLoad(path,out var h))return h;
+            }return 0;
+        });
+    }
+    static void Check(int code){if(code<0)throw new InvalidOperationException("mpv: "+Marshal.PtrToStringUTF8(mpv_error_string(code)));}
+    public NativePlayer(nint parent,Settings settings) {
+        try{
+            hwnd=CreateWindowExW(0,"STATIC","",0x50000000,0,0,1,1,parent,0,0,0);
+            if(hwnd==0)throw new InvalidOperationException("无法创建内置视频窗口");
+            ctx=mpv_create();if(ctx==0)throw new InvalidOperationException("无法创建 mpv");
+            Check(mpv_set_option_string(ctx,"wid",hwnd.ToInt64().ToString(CultureInfo.InvariantCulture)));
+            Check(mpv_set_option_string(ctx,"config","no"));
+            foreach(var (key,value) in PlayerOptions.Build(settings))Check(mpv_set_option_string(ctx,key,value));
+            Check(mpv_initialize(ctx));
+        }catch{DisposeCore();throw;}
+    }
+    public bool Exited=>ctx==0;
+    public void Resize(int x,int y,int w,int h){if(hwnd!=0)MoveWindow(hwnd,x,y,Math.Max(1,w),Math.Max(1,h),true);}
+    public void Visible(bool show){if(hwnd!=0)ShowWindow(hwnd,show?5:0);}
+    public Task Command(params string[] args) {
+        if(ctx==0)throw new ObjectDisposedException(nameof(NativePlayer));
+        var ptrs=new nint[args.Length+1];nint array=0;
+        try{
+            for(int i=0;i<args.Length;i++)ptrs[i]=Marshal.StringToCoTaskMemUTF8(args[i]);
+            array=Marshal.AllocHGlobal(ptrs.Length*IntPtr.Size);Marshal.Copy(ptrs,0,array,ptrs.Length);Check(mpv_command(ctx,array));return Task.CompletedTask;
+        }finally{foreach(var p in ptrs)if(p!=0)Marshal.FreeCoTaskMem(p);if(array!=0)Marshal.FreeHGlobal(array);}
+    }
+    public Task<string> Get(string name){if(ctx==0)return Task.FromResult("");var p=mpv_get_property_string(ctx,name);if(p==0)return Task.FromResult("");try{return Task.FromResult(Marshal.PtrToStringUTF8(p)??"");}finally{mpv_free(p);}}
+    void DisposeCore(){if(ctx!=0){mpv_terminate_destroy(ctx);ctx=0;}if(hwnd!=0){DestroyWindow(hwnd);hwnd=0;}}
+    public ValueTask DisposeAsync(){DisposeCore();return ValueTask.CompletedTask;}
+}
+internal sealed class ExternalMpv : IPlayer {
+    readonly Process process;
+    readonly NamedPipeClientStream pipe;
+    readonly StreamReader reader;
+    readonly StreamWriter writer;
+    readonly SemaphoreSlim gate=new(1,1);
+    int request;
+    ExternalMpv(Process p,NamedPipeClientStream stream){process=p;pipe=stream;reader=new(stream,Encoding.UTF8,false,4096,true);writer=new(stream,new UTF8Encoding(false),4096,true){AutoFlush=true,NewLine="\n"};}
+    public static async Task<ExternalMpv> Start(string exe,Settings settings) {
+        if(!File.Exists(exe))throw new FileNotFoundException("请选择独立 mpv.exe");
+        string name="EmbyPlayer-"+Guid.NewGuid().ToString("N");
+        var info=new ProcessStartInfo(exe){UseShellExecute=false,CreateNoWindow=true};
+        info.ArgumentList.Add("--no-config");info.ArgumentList.Add("--force-window=yes");info.ArgumentList.Add("--input-ipc-server=\\\\.\\pipe\\"+name);
+        foreach(var (key,value) in PlayerOptions.Build(settings)){
+            if(key is "osc" or "input-default-bindings")continue;
+            info.ArgumentList.Add("--"+key+"="+value);
+        }
+        var p=Process.Start(info)??throw new InvalidOperationException("mpv 启动失败");var stream=new NamedPipeClientStream(".",name,PipeDirection.InOut,PipeOptions.Asynchronous);
+        try{await stream.ConnectAsync(10000);return new(p,stream);}catch{stream.Dispose();try{if(!p.HasExited)p.Kill();}catch{}p.Dispose();throw;}
+    }
+    public bool Exited {get{try{return process.HasExited;}catch{return true;}}}
+    async Task<JsonElement> Request(string[] command) {
+        await gate.WaitAsync();
+        try{
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(4));var id=++request;
+            var line=JsonSerializer.Serialize(new{command,request_id=id});
+            await writer.WriteLineAsync(line.AsMemory(),timeout.Token);
+            while(true){var response=await reader.ReadLineAsync(timeout.Token)??throw new IOException("mpv IPC 已关闭");using var doc=JsonDocument.Parse(response);var root=doc.RootElement;if(root.N("request_id")!=id)continue;if(root.S("error")!="success")throw new InvalidOperationException("mpv IPC: "+root.S("error"));return root.P("data").Clone();}
+        }finally{gate.Release();}
+    }
+    public async Task Command(params string[] args)=>_=await Request(args);
+    public async Task<string> Get(string name){try{var v=await Request(new[]{"get_property",name});return v.ValueKind switch{JsonValueKind.String=>v.GetString()??"",JsonValueKind.True=>"yes",JsonValueKind.False=>"no",JsonValueKind.Number=>v.GetRawText(),_=>""};}catch(InvalidOperationException){return "";}}
+    public async ValueTask DisposeAsync(){try{if(!Exited){await Command("quit");}}catch{}try{if(!Exited)process.Kill();}catch{}pipe.Dispose();reader.Dispose();writer.Dispose();process.Dispose();}
+}
+internal static class Disc {
+    public static string Resolve(string path) {
+        if(File.Exists(path)&&Path.GetExtension(path).Equals(".iso",StringComparison.OrdinalIgnoreCase))return path;
+        if(File.Exists(path)&&Path.GetFileName(path).Equals("index.bdmv",StringComparison.OrdinalIgnoreCase))path=Path.GetDirectoryName(path)!;
+        if(Directory.Exists(path)){
+            if(Directory.Exists(Path.Combine(path,"BDMV")))return path;
+            if(Path.GetFileName(path).Equals("BDMV",StringComparison.OrdinalIgnoreCase))return Path.GetDirectoryName(path)!;
+        }
+        throw new ArgumentException("请选择未加密 ISO 或包含 BDMV 的蓝光目录");
+    }
+}
