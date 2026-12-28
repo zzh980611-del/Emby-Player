@@ -173,6 +173,7 @@ public sealed partial class MainWindow : Window {
         page.Children.Clear();Put(page,element);
     }
     Grid? libraryView;
+    FrameworkElement? beforePlayback;
     void ShowLibrary() {
         if(libraryView!=null){SwitchPage(libraryView);return;}
         var g=new Grid{RowSpacing=12};
@@ -184,11 +185,12 @@ public sealed partial class MainWindow : Window {
         libraryView=g;
         SwitchPage(g);
     }
-    void RebuildLibrary()=>ShowLibrary();
+    void RebuildLibrary(){if(beforePlayback!=null){var view=beforePlayback;beforePlayback=null;SwitchPage(view);}else if(current.Section=="home"&&api==null)ShowLogin();else ShowLibrary();}
     async Task GoBack(){if(history.Count>0)await Navigate(history.Pop(),false);else await Navigate(new("home","","",0,"SortName",false),false);}
     async Task Navigate(Nav nav,bool push=true) {
         if(api==null){ShowLogin();return;}
         if(player!=null||pot!=null)await StopPlayback();
+        beforePlayback=null;
         if(nav.Section=="home"){await ShowHome(nav,push);return;}
         var result=await api.Browse(nav.Parent,nav.Section,nav.Search,nav.Start,nav.Sort,nav.Desc);
         if(push&&nav!=current)history.Push(current);
@@ -210,7 +212,7 @@ public sealed partial class MainWindow : Window {
         RebuildLibrary();status.Text="已连接 · "+currentItems.Length+" 项";
     }
     async Task LoadPoster(EmbyApi client,MediaItem item,Image image,CancellationToken ct,bool backdrop=false) {
-        try{await posters.WaitAsync(ct);try{var bytes=await client.Poster(item.Id,backdrop);if(ct.IsCancellationRequested||bytes.Length==0)return;
+        try{await posters.WaitAsync(ct);try{var bytes=await client.Poster(item.Id,backdrop);if(backdrop&&bytes.Length==0&&!ct.IsCancellationRequested)bytes=await client.Poster(item.Id);if(ct.IsCancellationRequested||bytes.Length==0)return;
             using var stream=new InMemoryRandomAccessStream();using var writer=new DataWriter(stream);writer.WriteBytes(bytes);await writer.StoreAsync();writer.DetachStream();stream.Seek(0);
             var bitmap=new BitmapImage();await bitmap.SetSourceAsync(stream);if(!ct.IsCancellationRequested)image.Source=bitmap;
         }finally{posters.Release();}}catch{}

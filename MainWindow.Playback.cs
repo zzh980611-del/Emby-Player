@@ -194,6 +194,7 @@ public sealed partial class MainWindow {
             audioTracks.ItemsSource=subTracks.ItemsSource=secondaryTracks.ItemsSource=chapterBox.ItemsSource=null;
             speed.SelectedIndex=2;ratio.SelectedIndex=0;volume.Value=100;
         }finally{updatingControls=false;}
+        if(page.Children.Count>0&&page.Children[0]!=playerPage&&page.Children[0] is FrameworkElement previous)beforePlayback=previous;
         SetPlaybackPanel(false);SwitchPage(playerPage);
         if(mode==2){
             var exe=PotPath();if(!File.Exists(exe))throw new FileNotFoundException("请在设置中选择已安装的 PotPlayer");

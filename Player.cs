@@ -111,7 +111,14 @@ internal sealed class ExternalMpv : IPlayer {
         }
         var p=Process.Start(info)??throw new InvalidOperationException("mpv 启动失败");
         // Do not persist arbitrary mpv messages: they can contain authenticated URLs.
-        p.ErrorDataReceived+=(_,e)=>{if(e.Data!=null&&(e.Data.Contains("error",StringComparison.OrdinalIgnoreCase)||e.Data.Contains("failed",StringComparison.OrdinalIgnoreCase)))StartupLog.Playback("mpv reported an error (message withheld for privacy)");};
+        p.ErrorDataReceived+=(_,e)=>{
+            if(e.Data==null)return;
+            var line=e.Data;
+            // Only fixed diagnostic categories or option identifiers; never write media URLs or credentials.
+            var option=System.Text.RegularExpressions.Regex.Match(line,@"(?i)(?:option |option=)[-']*([a-z][a-z0-9-]{1,60})");
+            if(option.Success&&(line.Contains("error",StringComparison.OrdinalIgnoreCase)||line.Contains("failed",StringComparison.OrdinalIgnoreCase)||line.Contains("not found",StringComparison.OrdinalIgnoreCase)))StartupLog.Playback("mpv option rejected: "+option.Groups[1].Value);
+            else if(line.Contains("error",StringComparison.OrdinalIgnoreCase)||line.Contains("failed",StringComparison.OrdinalIgnoreCase))StartupLog.Playback("mpv reported an error (message withheld for privacy)");
+        };
         p.OutputDataReceived+=(_,e)=>{};
         p.BeginErrorReadLine();p.BeginOutputReadLine();
         var stream=new NamedPipeClientStream(".",name,PipeDirection.InOut,PipeOptions.Asynchronous);
