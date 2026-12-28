@@ -89,7 +89,7 @@ public sealed partial class MainWindow : Window {
     static StackPanel Col(params UIElement[] elements){var p=new StackPanel{Spacing=10};foreach(var e in elements)p.Children.Add(e);return p;}
     static ComboBox Select(params string[] items){var c=new ComboBox{ItemsSource=items,SelectedIndex=0};return c;}
     static ScrollViewer Scroll(UIElement element)=>new(){Content=element,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};
-    static void Put(Grid g,UIElement e,int row=0,int column=0){Grid.SetRow(e,row);Grid.SetColumn(e,column);g.Children.Add(e);}
+    static void Put(Grid g,FrameworkElement e,int row=0,int column=0){Grid.SetRow(e,row);Grid.SetColumn(e,column);g.Children.Add(e);}
     void Save(){try{settings.Save();}catch{status.Text="无法保存本地设置";}}
     void ApplyTheme()=>root.RequestedTheme=settings.Theme switch{1=>ElementTheme.Light,2=>ElementTheme.Dark,_=>ElementTheme.Default};
     void BuildLibrary() {
@@ -115,7 +115,7 @@ public sealed partial class MainWindow : Window {
         query.KeyDown+=async (_,e)=>{if(e.Key==Windows.System.VirtualKey.Enter)await Safe(Search);};
     }
     Task Search()=>Navigate(new("search",current.Section=="folder"?current.Parent:"",query.Text.Trim(),0,"SortName",false));
-    void SwitchPage(UIElement element) {
+    void SwitchPage(FrameworkElement element) {
         if(player is NativePlayer n)n.Visible(element==playerPage);
         page.Children.Clear();Put(page,element);
     }
