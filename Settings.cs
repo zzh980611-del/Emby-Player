@@ -16,6 +16,7 @@ public sealed class Settings {
     public string DeviceId { get; set; } = Guid.NewGuid().ToString("N");
     public List<Account> Accounts { get; set; } = new();
     public int LastAccount { get; set; } = -1;
+    public bool CheckUpdates { get; set; } = true;
     public int Theme { get; set; }
     public int Mode { get; set; }
     public string MpvPath { get; set; } = "";
