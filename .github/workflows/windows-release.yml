@@ -8,18 +8,30 @@ on:
       - '**/*.xaml'
       - '**/*.csproj'
       - 'installer.iss'
+      - 'global.json'
 permissions:
   contents: write
 jobs:
   package:
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '8.0.x'
+          global-json-file: global.json
+      - uses: microsoft/setup-msbuild@v2
+      - name: Verify build toolchain
+        shell: pwsh
+        run: |
+          dotnet --info
+          if ((dotnet --version) -notmatch '^8\.') { throw 'Expected .NET 8 SDK' }
+          msbuild -version
       - name: Publish application
-        run: dotnet publish EmbyPlayer.csproj -c Release -r win-x64 -p:Platform=x64 --self-contained true -o publish
+        shell: pwsh
+        run: |
+          msbuild EmbyPlayer.csproj /restore /t:Publish /p:Configuration=Release /p:Platform=x64 /p:RuntimeIdentifier=win-x64 /p:SelfContained=true /p:PublishDir="$PWD\publish\"
+          if ($LASTEXITCODE -ne 0) { throw 'MSBuild publish failed' }
+          if (!(Test-Path publish/EmbyPlayer.exe)) { throw 'Published executable missing' }
       - name: Obtain playback dependencies
         shell: pwsh
         run: |
@@ -50,7 +62,7 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Compress-Archive -Path publish/* -DestinationPath dist/EmbyPlayer-Portable-x64.zip
           Get-ChildItem dist -File | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Set-Content dist/SHA256SUMS.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: EmbyPlayer-Windows-x64
           path: dist/*
