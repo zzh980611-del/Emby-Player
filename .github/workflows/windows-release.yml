@@ -13,7 +13,13 @@ permissions:
   contents: write
 jobs:
   package:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, x86]
     runs-on: windows-2022
+    env:
+      ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-dotnet@v5
@@ -29,7 +35,7 @@ jobs:
       - name: Publish application
         shell: pwsh
         run: |
-          msbuild EmbyPlayer.csproj /restore /t:Publish /p:Configuration=Release /p:Platform=x64 /p:RuntimeIdentifier=win-x64 /p:SelfContained=true /p:PublishDir="$PWD\publish\"
+          msbuild EmbyPlayer.csproj /restore /t:Publish /p:Configuration=Release /p:Platform=$env:ARCH /p:RuntimeIdentifier=win-$env:ARCH /p:SelfContained=true /p:PublishDir="$PWD\publish\"
           if ($LASTEXITCODE -ne 0) { throw 'MSBuild publish failed' }
           if (!(Test-Path publish/EmbyPlayer.exe)) { throw 'Published executable missing' }
       - name: Obtain playback dependencies
@@ -37,9 +43,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $release = Invoke-RestMethod 'https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest'
-          $exe = $release.assets | Where-Object { $_.name -match '^mpv-x86_64-.*\.7z$' -and $_.name -notmatch 'v3' } | Select-Object -First 1
-          $dev = $release.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-.*\.7z$' -and $_.name -notmatch 'v3' } | Select-Object -First 1
-          if (!$exe -or !$dev) { throw 'Compatible mpv assets not found' }
+          $pattern = if ($env:ARCH -eq 'x86') { 'i686|x86(?!_64)' } else { 'x86_64' }
+          $exe = $release.assets | Where-Object { $_.name -match ("^mpv-($pattern)-.*\.7z$") -and $_.name -notmatch 'v3' } | Select-Object -First 1
+          $dev = $release.assets | Where-Object { $_.name -match ("^mpv-dev-($pattern)-.*\.7z$") -and $_.name -notmatch 'v3' } | Select-Object -First 1
+          if (!$exe -or !$dev) { throw "Compatible $env:ARCH mpv assets not found; supply matching trusted binaries before release" }
           New-Item -ItemType Directory -Force publish/mpv, native | Out-Null
           Invoke-WebRequest $exe.browser_download_url -OutFile mpv.7z
           Invoke-WebRequest $dev.browser_download_url -OutFile dev.7z
@@ -57,17 +64,37 @@ jobs:
         run: |
           choco install innosetup -y --no-progress
           if ($LASTEXITCODE) { throw 'Inno Setup installation failed' }
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer.iss
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DArch=$env:ARCH" installer.iss
           if ($LASTEXITCODE) { throw 'Installer failed' }
           New-Item -ItemType Directory -Force dist | Out-Null
-          Compress-Archive -Path publish/* -DestinationPath dist/EmbyPlayer-Portable-x64.zip
+          New-Item -ItemType File -Path publish/portable.marker -Force | Out-Null
+          Compress-Archive -Path publish/* -DestinationPath "dist/EmbyPlayer-Portable-$env:ARCH.zip"
           Get-ChildItem dist -File | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Set-Content dist/SHA256SUMS.txt
       - uses: actions/upload-artifact@v5
         with:
-          name: EmbyPlayer-Windows-x64
+          name: EmbyPlayer-Windows-${{ matrix.arch }}
           path: dist/*
           if-no-files-found: error
-      - name: Create draft release for validation
+  release:
+    needs: package
+    runs-on: windows-2022
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: EmbyPlayer-Windows-*
+          path: packages
+          merge-multiple: true
+      - name: Verify and create draft
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "v0.3.0-build-${{ github.run_number }}" dist/EmbyPlayer-Setup-x64.exe dist/EmbyPlayer-Portable-x64.zip dist/SHA256SUMS.txt --draft --title "Emby Player v0.3.0 (validation build)" --notes "Unsigned Windows packages. Verify playback, installation and third-party licensing before publishing."
+          GH_REPO: ${{ github.repository }}
+        run: |
+          foreach ($arch in @('x64','x86')) {
+            foreach ($name in @("EmbyPlayer-Setup-$arch.exe","EmbyPlayer-Portable-$arch.zip")) {
+              if (!(Test-Path "packages/$name")) { throw "Missing $name" }
+            }
+          }
+          Get-ChildItem packages -File | Where-Object Extension -in '.exe','.zip' | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Set-Content packages/SHA256SUMS.txt
+          gh release create "v0.3.1-build-${{ github.run_number }}" packages/EmbyPlayer-Setup-x64.exe packages/EmbyPlayer-Portable-x64.zip packages/EmbyPlayer-Setup-x86.exe packages/EmbyPlayer-Portable-x86.zip packages/SHA256SUMS.txt --draft --title "Emby Player v0.3.1 validation" --notes "Validate both architectures and licensing before publishing with stable tag v0.3.1."
+          if ($LASTEXITCODE) { throw 'Release creation failed' }
