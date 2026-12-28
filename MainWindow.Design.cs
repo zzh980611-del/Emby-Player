@@ -68,9 +68,9 @@ public sealed partial class MainWindow {
         var latestHost=new StackPanel{Spacing=8};
         var moviesHost=new StackPanel{Spacing=8};
         var content=Col(Text("首页",28),featuredHost,resumeHost,latestHost,moviesHost);
-        SwitchPage(new ScrollViewer{Content=content,VerticalScrollBarVisibility=ScrollBarVisibility.Hidden,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled});
+        homeScroll=new ScrollViewer{Content=content,VerticalScrollBarVisibility=ScrollBarVisibility.Hidden,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};
+        SwitchPage(homeScroll);
         var ct=BeginViewLoad();status.Text="";
-        featuredHost.Children.Add(HeroPlaceholder());
         homeLoadTask=LoadHome(client,featuredHost,resumeHost,latestHost,moviesHost,ct);
         return Task.CompletedTask;
     }
@@ -81,7 +81,7 @@ public sealed partial class MainWindow {
             try{
                 using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);deadline.CancelAfter(TimeSpan.FromSeconds(12));
                 StartupLog.Write("Home request started: "+section);
-                var result=await BrowseCached(client,new Nav(section,"","",0,section=="resume"?"DatePlayed":"DateCreated",true),deadline.Token,18);
+                var result=await BrowseCached(client,new Nav(section,"","",0,section=="resume"?"DatePlayed":"DateCreated",true),deadline.Token,HomeLimit);
                 StartupLog.Write("Home request completed: "+section+" ("+result.Items.Length+" items)");
                 if(!ActiveView(client,ct))return;
                 host.Children.Clear();
@@ -141,6 +141,7 @@ public sealed partial class MainWindow {
         var header=new Grid();header.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});header.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
         Put(header,label);Put(header,ActionButton("查看全部 ›",more),0,1);
         var cards=new StackPanel{Orientation=Orientation.Horizontal,Spacing=14};
+        var pending=new List<(MediaItem Item,Image Art)>();
         foreach(var item in items){
             double w=landscape?250:152,h=landscape?140:228;
             var image=new Image{Width=w,Height=h,Stretch=Stretch.UniformToFill};
@@ -149,9 +150,10 @@ public sealed partial class MainWindow {
             var stack=Col(art,name);stack.Width=w;stack.Spacing=5;
             if(landscape&&item.Resume>0){var length=item.Data.N("RunTimeTicks");if(length>0)stack.Children.Add(new ProgressBar{Minimum=0,Maximum=100,Value=Math.Clamp(item.Resume*100.0/length,0,100),Height=3});}
             var button=ActionButton(item.Label,()=>OpenItem(item));button.Content=stack;button.Padding=new Thickness(0);button.BorderThickness=new Thickness(0);button.Background=Brush(0,0,0,0);button.VerticalAlignment=VerticalAlignment.Top;cards.Children.Add(button);
-            if(api!=null)_=LoadPoster(api,item,image,ct,landscape);
+            pending.Add((item,image));
         }
         var rail=new ScrollViewer{Content=cards,HorizontalScrollBarVisibility=ScrollBarVisibility.Hidden,VerticalScrollBarVisibility=ScrollBarVisibility.Disabled,HorizontalScrollMode=ScrollMode.Enabled,VerticalScrollMode=ScrollMode.Disabled};
+        if(api!=null)LoadVisibleRail(rail,pending,api,ct,landscape);
         var left=Btn("‹",()=>rail.ChangeView(Math.Max(0,rail.HorizontalOffset-520),null,null));var right=Btn("›",()=>rail.ChangeView(rail.HorizontalOffset+520,null,null));
         var controls=Row(left,right);controls.HorizontalAlignment=HorizontalAlignment.Right;var panel=Col(header,rail,controls);panel.Margin=new Thickness(0,12,0,6);return panel;
     }

@@ -28,7 +28,7 @@ public sealed partial class MainWindow : Window {
     readonly TextBlock pageInfo=new(){VerticalAlignment=VerticalAlignment.Center};
     readonly Stack<Nav> history=new();
     readonly DispatcherTimer timer=new(){Interval=TimeSpan.FromSeconds(1)};
-    readonly SemaphoreSlim posters=new(5);
+    readonly SemaphoreSlim posters=new(3),heroPosters=new(1);
     CancellationTokenSource? posterCts,viewLoadCts,startupRestoreCts;
     Task homeLoadTask=Task.CompletedTask;
     EmbyApi? api;
@@ -201,9 +201,10 @@ public sealed partial class MainWindow : Window {
         order.ItemsSource=new[]{"升序","降序"};order.SelectedIndex=0;
         sort.SelectionChanged+=async (_,_)=>{if(!loading&&api!=null&&sort.SelectedIndex>=0)await Safe(()=>Navigate(current with{Start=0,Sort=sortKeys[sort.SelectedIndex]},false));};
         order.SelectionChanged+=async (_,_)=>{if(!loading&&api!=null)await Safe(()=>Navigate(current with{Start=0,Desc=order.SelectedIndex==1},false));};
-        gallery.ItemClick+=async (_,e)=>{if(e.ClickedItem is FrameworkElement card&&card.Tag is MediaItem item)await Safe(()=>OpenItem(item));};
-        prev.Click+=async (_,_)=>await Safe(()=>Navigate(current with{Start=Math.Max(0,current.Start-60)},false));
-        next.Click+=async (_,_)=>await Safe(()=>Navigate(current with{Start=current.Start+60},false));
+        InitializeGallery();
+        gallery.ItemClick+=async (_,e)=>{if(e.ClickedItem is MediaItem item)await Safe(()=>OpenItem(item));};
+        prev.Click+=async (_,_)=>await Safe(()=>Navigate(current with{Start=Math.Max(0,current.Start-BrowsePageSize)},false));
+        next.Click+=async (_,_)=>await Safe(()=>Navigate(current with{Start=current.Start+BrowsePageSize},false));
         query.KeyDown+=async (_,e)=>{if(e.Key==Windows.System.VirtualKey.Enter)await Safe(Search);};
     }
     Task Search()=>Navigate(new("search",current.Section=="folder"?current.Parent:"",query.Text.Trim(),0,"SortName",false));
@@ -244,7 +245,7 @@ public sealed partial class MainWindow : Window {
     async Task Navigate(Nav nav,bool push=true) {
         if(api==null){ShowLogin();return;}
         if(player!=null||pot!=null){await StopPlayback();ClearBrowseCache();}
-        CancelViewLoad();beforePlayback=null;
+        CancelViewLoad();posterCts?.Cancel();beforePlayback=null;
         if(nav.Section=="home"){await ShowHome(nav,push);return;}
         var client=api;
         if(push&&nav!=current)history.Push(current);
@@ -254,32 +255,48 @@ public sealed partial class MainWindow : Window {
     }
     async Task LoadBrowse(EmbyApi client,Nav nav,CancellationToken ct){
         try{
-        var result=await BrowseCached(client,nav,ct);
+        var result=await BrowseCached(client,nav,ct,nav.Section=="views"?60:BrowsePageSize);
         if(!ActiveView(client,ct))return;
         currentItems=result.Items;total=result.Total;
         loading=true;try{sort.SelectedIndex=Math.Max(0,Array.IndexOf(sortKeys,nav.Sort));order.SelectedIndex=nav.Desc?1:0;query.Text=nav.Search;}finally{loading=false;}
         if(nav.Section!="folder")heading.Text=SectionTitle(nav);
-        prev.IsEnabled=nav.Start>0;next.IsEnabled=nav.Start+currentItems.Length<total&&currentItems.Length>0;
+        prev.IsEnabled=nav.Section!="views"&&nav.Start>0;next.IsEnabled=nav.Section!="views"&&nav.Start+currentItems.Length<total&&currentItems.Length>0;
         pageInfo.Text=total==0?"没有内容":$"{nav.Start+1}–{nav.Start+currentItems.Length} / {total}";
         ShowLibrary();
         posterCts?.Cancel();posterCts?.Dispose();posterCts=new();var artToken=posterCts.Token;
-        gallery.Items.Clear();gallery.IsItemClickEnabled=true;
-        foreach(var item in currentItems){
-            var image=new Image{Stretch=Stretch.UniformToFill,Width=156,Height=234};
-            var poster=new Border{CornerRadius=new CornerRadius(12),Background=Dark?Brush(255,255,255,16):Brush(0,0,0,15),Child=image,Width=156,Height=234};
-            var name=new TextBlock{Text=item.Label,TextTrimming=TextTrimming.CharacterEllipsis,MaxLines=2,TextWrapping=TextWrapping.Wrap,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold};
-            var meta=Text((item.Data.N("ProductionYear")>0?item.Data.N("ProductionYear")+" · ":"")+item.Type,12);meta.Opacity=.65;
-            var card=Col(poster,name,meta);card.Tag=item;card.Width=164;card.Margin=new Thickness(6);gallery.Items.Add(card);
-            _=LoadPoster(client,item,image,artToken);
-        }
+        gallery.IsItemClickEnabled=true;
+        // One collection assignment; no eager creation or download of every poster.
+        gallery.ItemsSource=currentItems;
+        if(currentItems.Length>0)gallery.ScrollIntoView(currentItems[0]);
         status.Text="已连接 · "+currentItems.Length+" 项";
         }catch(Exception ex){if(!ActiveView(client,ct))return;StartupLog.Error("Browse "+nav.Section,ex);ShowLoadError(nav,"无法加载媒体库："+ExplainLoadError(ex));}
     }
-    async Task LoadPoster(EmbyApi client,MediaItem item,Image image,CancellationToken ct,bool backdrop=false) {
-        try{if(ct.IsCancellationRequested||!ReferenceEquals(api,client))return;if(UseCachedArtwork(client,item.Id,backdrop,image))return;await posters.WaitAsync(ct);try{if(ct.IsCancellationRequested||!ReferenceEquals(api,client))return;if(UseCachedArtwork(client,item.Id,backdrop,image))return;var bytes=await client.Poster(item.Id,backdrop,ct);if(backdrop&&bytes.Length==0&&!ct.IsCancellationRequested)bytes=await client.Poster(item.Id,false,ct);if(ct.IsCancellationRequested||bytes.Length==0)return;
-            using var stream=new InMemoryRandomAccessStream();using var writer=new DataWriter(stream);writer.WriteBytes(bytes);await writer.StoreAsync();writer.DetachStream();stream.Seek(0);
-            var bitmap=new BitmapImage{DecodePixelWidth=backdrop?1280:320};await bitmap.SetSourceAsync(stream);if(!ct.IsCancellationRequested&&ReferenceEquals(api,client)){image.Source=bitmap;RememberArtwork(client,item.Id,backdrop,bitmap);}
-        }finally{posters.Release();}}catch{}
+    async Task LoadPoster(EmbyApi client,MediaItem item,Image image,CancellationToken ct,bool backdrop=false,int width=0) {
+        width=width==0?(backdrop?1120:320):width;
+        var gate=width>600?heroPosters:posters;
+        try{
+            if(ct.IsCancellationRequested||!ReferenceEquals(api,client))return;
+            if(UseCachedArtwork(client,item.Id,backdrop,width,image))return;
+            await gate.WaitAsync(ct);
+            try{
+                if(ct.IsCancellationRequested||!ReferenceEquals(api,client))return;
+                if(UseCachedArtwork(client,item.Id,backdrop,width,image))return;
+                var bytes=await client.Poster(item.Id,backdrop,ct,width);
+                if(backdrop&&bytes.Length==0&&!ct.IsCancellationRequested){
+                    var parentId=item.Data.S("ParentBackdropItemId");
+                    if(parentId!=""&&parentId!=item.Id)bytes=await client.Poster(parentId,true,ct,width);
+                    if(bytes.Length==0&&!ct.IsCancellationRequested)bytes=await client.Poster(item.Id,false,ct,Math.Min(width,320));
+                }
+                if(ct.IsCancellationRequested||bytes.Length==0)return;
+                using var stream=new InMemoryRandomAccessStream();using var writer=new DataWriter(stream);
+                writer.WriteBytes(bytes);await writer.StoreAsync();writer.DetachStream();stream.Seek(0);
+                if(ct.IsCancellationRequested)return;
+                var bitmap=new BitmapImage{DecodePixelWidth=width};await bitmap.SetSourceAsync(stream);
+                if(!ct.IsCancellationRequested&&ReferenceEquals(api,client)){
+                    image.Source=bitmap;RememberArtwork(client,item.Id,backdrop,width,bitmap);
+                }
+            }finally{gate.Release();}
+        }catch(OperationCanceledException){}catch(Exception ex){StartupLog.Error("Poster load",ex);}
     }
     void ShowLogin(){
         var server=new TextBox{Header="服务器地址",PlaceholderText="https://emby.example.com",Text=api?.Server??""};

@@ -7,10 +7,11 @@ public sealed partial class MainWindow {
     sealed class HomeFixtureHandler : HttpMessageHandler {
         public bool Slow {get;set;}=true;
         public bool FailMovies {get;set;}
-        public int Requests,Cancelled;
+        public int Requests,Cancelled,ImageRequests;
+        public bool ManyItems {get;set;}
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct){
             var uri=request.RequestUri!;
-            if(uri.AbsolutePath.Contains("/Images/"))return new(HttpStatusCode.NotFound);
+            if(uri.AbsolutePath.Contains("/Images/")){Interlocked.Increment(ref ImageRequests);if(ManyItems)await Task.Delay(350,ct);return new(HttpStatusCode.NotFound);}
             if(uri.AbsolutePath.EndsWith("AuthenticateByName"))
                 return Json("{\"AccessToken\":\"fixture-only\",\"User\":{\"Id\":\"test-user\"}}");
             Interlocked.Increment(ref Requests);
@@ -18,6 +19,10 @@ public sealed partial class MainWindow {
             catch(OperationCanceledException){Interlocked.Increment(ref Cancelled);throw;}
             if(FailMovies&&uri.Query.Contains("IncludeItemTypes=Movie&",StringComparison.Ordinal)==false&&uri.Query.EndsWith("IncludeItemTypes=Movie",StringComparison.Ordinal))
                 return new(HttpStatusCode.ServiceUnavailable);
+            if(ManyItems){
+                var rows=Enumerable.Range(0,BrowsePageSize).Select(i=>new{Id="many-"+i,Name="Movie "+i,Type="Movie",MediaType="Video",ProductionYear=2020}).ToArray();
+                return Json(System.Text.Json.JsonSerializer.Serialize(new{Items=rows,TotalRecordCount=72}));
+            }
             return Json("{\"Items\":[{\"Id\":\"fixture-movie\",\"Name\":\"Test movie\",\"Type\":\"Movie\",\"MediaType\":\"Video\",\"Overview\":\"Local UI fixture\",\"ProductionYear\":2020,\"RunTimeTicks\":120000000}],\"TotalRecordCount\":1}");
         }
         static HttpResponseMessage Json(string body)=>new(HttpStatusCode.OK){Content=new StringContent(body,Encoding.UTF8,"application/json")};
@@ -77,9 +82,18 @@ public sealed partial class MainWindow {
             int browseRequests=fixture.Requests;
             await Safe(()=>Navigate(new("movies","","",0,"SortName",false),false));
             if(fixture.Requests!=browseRequests||status.Text!="已连接 · 1 项"||!gallery.IsItemClickEnabled)throw new InvalidOperationException("Recent library cache not reused");
-            fixture.Slow=true;
+            ClearBrowseCache();fixture.ManyItems=true;
+            await Safe(()=>Navigate(new("movies","","",0,"SortName",false),false));
+            for(int i=0;i<50&&(gallery.Items.Count!=BrowsePageSize||!gallery.IsItemClickEnabled);i++)await Task.Delay(100);
+            await Task.Delay(250);
+            if(gallery.ItemsSource is not MediaItem[]||gallery.Items.Count!=BrowsePageSize||gallery.ItemsPanelRoot is not Microsoft.UI.Xaml.Controls.ItemsWrapGrid||!next.IsEnabled)throw new InvalidOperationException("Virtualized gallery or pagination missing");
+            int beats=0;var pulse=new Microsoft.UI.Xaml.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(50)};pulse.Tick+=(_,_)=>beats++;pulse.Start();
+            try{gallery.ScrollIntoView(currentItems[^1]);await Task.Delay(400);gallery.ScrollIntoView(currentItems[0]);await Task.Delay(400);}finally{pulse.Stop();}
+            if(beats==0)throw new InvalidOperationException("Dispatcher stalled while scrolling");
+            StartupLog.Write("Gallery scroll fixture: dispatcher ticks="+beats+"; artwork requests="+fixture.ImageRequests);
+            fixture.ManyItems=false;fixture.Slow=true;
             await Safe(()=>Navigate(new("series","","",0,"SortName",false),false));
-            if(busy||gallery.IsItemClickEnabled||gallery.Items.Count!=12||heading.Text!="剧集"||status.Text!="")throw new InvalidOperationException("Cold library placeholder not displayed");
+            if(busy||gallery.IsItemClickEnabled||gallery.Items.Count!=8||heading.Text!="剧集"||status.Text!="")throw new InvalidOperationException("Cold library placeholder not displayed");
             await Safe(()=>{RenderSettings();return Task.CompletedTask;});
             StartupLog.Write("Home smoke: slow cancellation, partial failure, cached home/library and static placeholder passed");
         }finally{CancelViewLoad();posterCts?.Cancel();ResetViewCache();api=previous;ShowLogin();}

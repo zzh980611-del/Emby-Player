@@ -31,7 +31,7 @@ internal sealed class EmbyApi : IDisposable {
     public string UserId {get;private set;}="";
     public string DeviceId {get;}
     public EmbyApi(string server,string device,HttpMessageHandler? handler=null) {
-        http=new HttpClient(handler??new HttpClientHandler{AllowAutoRedirect=false}){Timeout=TimeSpan.FromSeconds(15),MaxResponseContentBufferSize=16*1024*1024};
+        http=new HttpClient(handler??new HttpClientHandler{AllowAutoRedirect=false,AutomaticDecompression=System.Net.DecompressionMethods.GZip|System.Net.DecompressionMethods.Deflate|System.Net.DecompressionMethods.Brotli}){Timeout=TimeSpan.FromSeconds(15),MaxResponseContentBufferSize=16*1024*1024};
         if(!Uri.TryCreate(server.Trim().TrimEnd('/'),UriKind.Absolute,out var u)||u.Scheme is not ("https" or "http")||u.UserInfo!=""||u.Query!=""||u.Fragment!="") throw new ArgumentException("请输入 Emby HTTP(S) 地址");
         Server=u.AbsoluteUri.TrimEnd('/');DeviceId=device;
         http.DefaultRequestHeaders.TryAddWithoutValidation("X-Emby-Authorization","MediaBrowser Client=\"Emby Player\", Device=\"Windows\", DeviceId=\""+device+"\", Version=\""+AppVersion.Display+"\"");
@@ -59,9 +59,9 @@ internal sealed class EmbyApi : IDisposable {
     public async Task<Account> Login(string name,string password) {var j=await Send(HttpMethod.Post,"/Users/AuthenticateByName",new{Username=name,Pw=password});Token=j.S("AccessToken");UserId=j.P("User").S("Id");if(Token==""||UserId=="")throw new InvalidOperationException("登录响应缺少凭据");var a=new Account{Server=Server,User=name,UserId=UserId};a.SetToken(Token);return a;}
     public async Task Restore(Account a,CancellationToken ct=default) {Token=a.Token;UserId=a.UserId;if(Token==""||UserId=="")throw new InvalidOperationException("登录已失效");await Send(HttpMethod.Get,User,ct:ct).ConfigureAwait(false);}
     public async Task<(MediaItem[] Items,int Total)> Browse(string parent,string section,string search,int start,string sort,bool descending,CancellationToken ct=default,int limit=60) {
-        string path=User+"/Items?Fields=Overview,DateCreated,PrimaryImageAspectRatio&EnableUserData=true&Limit="+Math.Clamp(limit,1,60)+"&StartIndex="+start+"&SortBy="+E(sort)+"&SortOrder="+(descending?"Descending":"Ascending");
+        string path=User+"/Items?Fields=DateCreated&ImageTypeLimit=1&EnableUserData=true&Limit="+Math.Clamp(limit,1,60)+"&StartIndex="+start+"&SortBy="+E(sort)+"&SortOrder="+(descending?"Descending":"Ascending");
         if(section=="views"&&search=="") path=User+"/Views";
-        else if(section=="resume"&&search=="")path=User+"/Items/Resume?Limit="+Math.Clamp(limit,1,60)+"&StartIndex="+start+"&Fields=Overview";
+        else if(section=="resume"&&search=="")path=User+"/Items/Resume?Limit="+Math.Clamp(limit,1,60)+"&StartIndex="+start+"&ImageTypeLimit=1";
         else {
             if(parent!="")path+="&ParentId="+E(parent);
             if(section is "movies" or "series" or "latest" or "favorites"||search!="")path+="&Recursive=true";
@@ -72,6 +72,16 @@ internal sealed class EmbyApi : IDisposable {
             if(search!="")path+="&SearchTerm="+E(search);
         }
         var j=await Send(HttpMethod.Get,path,ct:ct).ConfigureAwait(false);return await Task.Run(()=>{var source=j.ValueKind==JsonValueKind.Array?j.EnumerateArray().ToArray():j.A("Items");var items=source.Where(x=>x.S("Id")!="").Take(Math.Clamp(limit,1,60)).Select(x=>new MediaItem(x)).ToArray();return(items,(int)Math.Clamp(Math.Max(items.Length,j.N("TotalRecordCount")),0,int.MaxValue));},ct).ConfigureAwait(false);
+    }
+    public async Task<(MediaItem[] Items,int Total)> LatestHome(int limit,CancellationToken ct){
+        try{
+            var j=await Send(HttpMethod.Get,User+"/Items/Latest?Limit="+Math.Clamp(limit,1,24)+"&GroupItems=false&IncludeItemTypes=Movie,Episode,Video&Fields=Overview&ImageTypeLimit=1&EnableUserData=true",ct:ct).ConfigureAwait(false);
+            var source=j.ValueKind==JsonValueKind.Array?j.EnumerateArray().ToArray():j.A("Items");
+            var items=source.Where(x=>x.S("Id")!="").Take(limit).Select(x=>new MediaItem(x)).ToArray();
+            return(items,items.Length);
+        }catch(InvalidOperationException ex) when(ex.Message is "Emby HTTP 400" or "Emby HTTP 404" or "Emby HTTP 405" or "Emby HTTP 501"){
+            return await Browse("","latest","",0,"DateCreated",true,ct,limit).ConfigureAwait(false);
+        }
     }
     public async Task<MediaItem> Detail(string id,CancellationToken ct=default)=>new(await Send(HttpMethod.Get,User+"/Items/"+E(id)+"?Fields=Chapters,MediaStreams,Overview",ct:ct).ConfigureAwait(false));
     public async Task<MediaItem?> NextEpisode(MediaItem item){
@@ -100,7 +110,7 @@ internal sealed class EmbyApi : IDisposable {
     }
     public async Task Favorite(MediaItem item) => _=await Send(item.Favorite?HttpMethod.Delete:HttpMethod.Post,User+"/FavoriteItems/"+E(item.Id));
     public async Task Played(MediaItem item) => _=await Send(item.Data.P("UserData").B("Played")?HttpMethod.Delete:HttpMethod.Post,User+"/PlayedItems/"+E(item.Id));
-    public async Task<byte[]> Poster(string id,bool backdrop=false,CancellationToken ct=default) {using var req=new HttpRequestMessage(HttpMethod.Get,Resolve("/Items/"+E(id)+(backdrop?"/Images/Backdrop/0?maxWidth=1440&quality=85":"/Images/Primary?maxWidth=320&quality=85")));req.Headers.TryAddWithoutValidation("X-Emby-Token",Token);using var r=await http.SendAsync(req,ct).ConfigureAwait(false);if(!r.IsSuccessStatusCode)return Array.Empty<byte>();var bytes=await r.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);return bytes.Length<=8*1024*1024?bytes:Array.Empty<byte>();}
+    public async Task<byte[]> Poster(string id,bool backdrop=false,CancellationToken ct=default,int width=0) {width=Math.Clamp(width==0?(backdrop?1120:320):width,160,1440);using var req=new HttpRequestMessage(HttpMethod.Get,Resolve("/Items/"+E(id)+(backdrop?"/Images/Backdrop/0":"/Images/Primary")+"?maxWidth="+width+"&quality="+(width>600?76:72)));req.Headers.TryAddWithoutValidation("X-Emby-Token",Token);using var r=await http.SendAsync(req,ct).ConfigureAwait(false);if(!r.IsSuccessStatusCode)return Array.Empty<byte>();var bytes=await r.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);return bytes.Length<=8*1024*1024?bytes:Array.Empty<byte>();}
     public async Task<StreamChoice[]> Sources(MediaItem item,CancellationToken ct=default) {var j=await Send(HttpMethod.Get,"/Items/"+E(item.Id)+"/PlaybackInfo?UserId="+E(UserId),ct:ct).ConfigureAwait(false);return j.A("MediaSources").Select(s=>new StreamChoice(s.S("Id"),(s.S("Name")==""?s.S("Container"):s.S("Name"))+" · "+(s.N("Bitrate")/1000000.0).ToString("0.#")+" Mbps",s)).ToArray();}
     public async Task<Playback> Open(MediaItem item,StreamChoice source,Quality q,long ticks) {
         long cap=q.Mbps==0?1000000000L:q.Mbps*1000000L;
