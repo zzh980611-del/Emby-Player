@@ -17,6 +17,8 @@ public sealed class Settings {
     public List<Account> Accounts { get; set; } = new();
     public int LastAccount { get; set; } = -1;
     public bool CheckUpdates { get; set; } = true;
+    public int LogMode { get; set; }
+    public string LogDirectory { get; set; } = "";
     public int Theme { get; set; }
     public int Mode { get; set; }
     public string MpvPath { get; set; } = "";

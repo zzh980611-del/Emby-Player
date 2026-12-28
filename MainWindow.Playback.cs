@@ -130,9 +130,11 @@ public sealed partial class MainWindow {
     }
     Task ToggleTopmost(){if(AppWindow.Presenter is OverlappedPresenter p)p.IsAlwaysOnTop=!p.IsAlwaysOnTop;return Task.CompletedTask;}
     void ResizeVideo(){
-        if(player is not NativePlayer n||videoHost.XamlRoot==null||page.Children.Count==0||page.Children[0]!=playerPage)return;
-        var p=videoHost.TransformToVisual(root).TransformPoint(new Windows.Foundation.Point(0,0));var scale=videoHost.XamlRoot.RasterizationScale;
-        n.Resize((int)(p.X*scale),(int)(p.Y*scale),(int)(videoHost.ActualWidth*scale),(int)(videoHost.ActualHeight*scale));
+        if(player is not EmbeddedPlayer n||videoHost.XamlRoot==null||page.Children.Count==0||page.Children[0]!=playerPage)return;
+        try{
+            var p=videoHost.TransformToVisual(root).TransformPoint(new Windows.Foundation.Point(0,0));var scale=videoHost.XamlRoot.RasterizationScale;
+            n.Resize((int)(p.X*scale),(int)(p.Y*scale),(int)(videoHost.ActualWidth*scale),(int)(videoHost.ActualHeight*scale));
+        }catch(Exception ex){StartupLog.Error("Resize video",ex);}
     }
     string MpvPath()=>settings.MpvPath!=""?settings.MpvPath:Path.Combine(AppContext.BaseDirectory,"mpv","mpv.exe");
     string PotPath(){
@@ -143,9 +145,9 @@ public sealed partial class MainWindow {
         }return "";
     }
     async Task<bool> ConfirmPot(){
-        if(player is NativePlayer n)n.Visible(false);
+        if(player is EmbeddedPlayer n)n.Visible(false);
         try{var d=new ContentDialog{XamlRoot=root.XamlRoot,Title="使用 PotPlayer",Content=Text("服务器媒体链接中包含访问令牌，可能被 PotPlayer 的播放历史或本机进程记录。PotPlayer 不提供本客户端可可靠读取的播放进度；本次不会自动同步。"),PrimaryButtonText="继续",CloseButtonText="取消",DefaultButton=ContentDialogButton.Close};return await d.ShowAsync()==ContentDialogResult.Primary;}
-        finally{if(player is NativePlayer n2)n2.Visible(true);}
+        finally{if(player is EmbeddedPlayer n2)n2.Visible(true);}
     }
     async Task StartRemote(MediaItem item,StreamChoice version,StreamChoice[] options,Quality q,int mode,double resume){
         if(api==null)throw new InvalidOperationException("请先连接服务器");
@@ -178,7 +180,7 @@ public sealed partial class MainWindow {
         try{await StartEngine("bd://longest",settings.Mode==2?0:Math.Clamp(settings.Mode,0,1),0,Path.GetFileName(path),false,Quality.All[0]);}catch{await StopPlayback();RebuildLibrary();throw;}
     }
     async Task StartEngine(string path,int mode,double resume,string title,bool remote,Quality q){
-        EnsurePlayerUi();
+        StartupLog.Playback("Prepare playback UI");EnsurePlayerUi();
         playingMode=mode;position=0;duration=0;resumeAt=resume;opened=DateTime.UtcNow;reported=opened;started=false;tracksLoaded=false;autoNextPending=false;pendingSeek=null;statsTick=0;cacheStallTicks=0;adaptationBlocked=false;loadedSubs.Clear();
         updatingControls=true;
         try{
@@ -198,11 +200,15 @@ public sealed partial class MainWindow {
             playerNotice.Text="外部 PotPlayer 已请求启动。请在 PotPlayer 中控制音轨、字幕和播放；此模式不报告播放进度。";
             status.Text="已请求 PotPlayer 播放";return;
         }
-        if(mode==0){player=new NativePlayer(WinRT.Interop.WindowNative.GetWindowHandle(this),settings);ResizeVideo();}else player=await ExternalMpv.Start(MpvPath(),settings);
+        StartupLog.Playback("Start engine mode "+mode);
+        if(mode==0){
+            var embedded=await EmbeddedPlayer.Start(WinRT.Interop.WindowNative.GetWindowHandle(this),settings);
+            player=embedded;ResizeVideo();embedded.Visible(true);
+        }else player=await ExternalMpv.Start(MpvPath(),settings);
         playerNotice.Text=mode==0?"内置播放器 · 等待媒体加载":"独立 mpv · IPC 控制";
         if(api!=null&&playback!=null)await player.Command("set","http-header-fields","X-Emby-Token: "+api.Token);
         if(discPath!="")await player.Command("set","bluray-device",discPath);
-        await player.Command("loadfile",path);
+        StartupLog.Playback("Load media command");await player.Command("loadfile",path);StartupLog.Playback("Load media accepted");
         status.Text="正在打开媒体";
     }
     async Task ChangeDiscTitle(){
@@ -228,7 +234,7 @@ public sealed partial class MainWindow {
     }
     async Task SearchRemoteSubtitle(){
         if(api==null||playback==null||player==null)throw new InvalidOperationException("请先使用内置播放器或独立 mpv 播放 Emby 影片");
-        if(player is NativePlayer native)native.Visible(false);
+        if(player is EmbeddedPlayer native)native.Visible(false);
         try{
             var lang=new ComboBox{ItemsSource=new[]{"zho","chi","eng","jpn","kor"},SelectedIndex=0};
             var results=new ListView{SelectionMode=ListViewSelectionMode.Single,Height=260};
@@ -238,7 +244,7 @@ public sealed partial class MainWindow {
             results.SelectionChanged+=(_,_)=>dialog.IsPrimaryButtonEnabled=results.SelectedItem is StreamChoice;
             dialog.Content=Col(Row(lang,search),note,results);
             if(await dialog.ShowAsync()==ContentDialogResult.Primary&&results.SelectedItem is StreamChoice choice){var path=await api.FetchSubtitle(choice);await player.Command("sub-add",path,"select");await RefreshTracks();status.Text="已加载在线字幕";}
-        }finally{if(player is NativePlayer n)n.Visible(true);}
+        }finally{if(player is EmbeddedPlayer n)n.Visible(true);}
     }
     double? Marker(string name){
         if(playingItem==null)return null;
@@ -288,7 +294,7 @@ public sealed partial class MainWindow {
         ticking=true;busy=true;
         try{
             var p=player;
-            if(p.Exited){await StopPlayback();RebuildLibrary();return;}
+            if(p.Exited){StartupLog.Playback("Child player exited");await StopPlayback();RebuildLibrary();status.Text="播放引擎已退出，主程序仍可使用。请检查日志或尝试独立 mpv。";return;}
             var raw=await p.Get("time-pos");
             if(!started&&raw==""){
                 if((DateTime.UtcNow-opened).TotalSeconds>45){await StopPlayback();RebuildLibrary();status.Text="媒体加载超时，请检查片源、网络和解码器。";}
@@ -300,7 +306,7 @@ public sealed partial class MainWindow {
                 started=true;
                 if(resumeAt>0){try{await p.Command("seek",PlayerOptions.Num(resumeAt),"absolute+exact");position=resumeAt;}catch{status.Text="此片源不能恢复原位置";}resumeAt=0;}
                 if(api!=null&&playback!=null){try{await api.Report("",playback,position,false);}catch{status.Text="服务器未确认播放开始";}}
-                status.Text="播放中";playerNotice.Text=playingMode==0?"内置 libmpv":"独立 mpv · IPC 已连接";
+                StartupLog.Playback("Media playing");status.Text="播放中";playerNotice.Text=playingMode==0?"内置 mpv · 独立解码进程":"独立 mpv · IPC 已连接";
             }
             if(!tracksLoaded){tracksLoaded=true;await LoadServerSubtitles();await RefreshTracks();}
             if(pendingSeek is double seek){pendingSeek=null;await p.Command("seek",PlayerOptions.Num(seek),"absolute+exact");position=seek;await ReportProgress();}
@@ -311,7 +317,7 @@ public sealed partial class MainWindow {
             if(++statsTick%5==1)await UpdateStatistics(p);
             if(await TryReduceQuality(p))return;
             if(PlayerOptions.Yes(await p.Get("eof-reached"))&&!autoNextPending){autoNextPending=true;if(settings.AutoNext&&playingItem?.Type=="Episode"){if(await TryNext())return;}status.Text="播放结束";}
-        }catch(Exception ex){status.Text="播放状态读取失败："+ex.Message;}
+        }catch(Exception ex){StartupLog.Error("Playback tick",ex);status.Text="播放状态读取失败："+ex.Message;}
         finally{busy=false;ticking=false;}
     }
     async Task<bool> TryReduceQuality(IPlayer p){

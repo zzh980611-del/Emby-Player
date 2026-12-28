@@ -2,7 +2,7 @@
 #define Arch "x64"
 #endif
 #ifndef AppVer
-#define AppVer "0.3.2"
+#define AppVer "0.4.0"
 #endif
 [Setup]
 AppId=EmbyPlayer
@@ -23,7 +23,11 @@ UninstallDisplayIcon={app}\EmbyPlayer.exe
 Source: "publish\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion createallsubdirs
 [InstallDelete]
 Type: files; Name: "{app}\portable.marker"
+[Tasks]
+Name: "startmenu"; Description: "Create a Start Menu shortcut"; GroupDescription: "Additional shortcuts:"
+Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
 [Icons]
-Name: "{autoprograms}\Emby Player"; Filename: "{app}\EmbyPlayer.exe"
+Name: "{autoprograms}\Emby Player"; Filename: "{app}\EmbyPlayer.exe"; Tasks: startmenu; WorkingDir: "{app}"
+Name: "{autodesktop}\Emby Player"; Filename: "{app}\EmbyPlayer.exe"; Tasks: desktopicon; WorkingDir: "{app}"
 [Run]
 Filename: "{app}\EmbyPlayer.exe"; Description: "Launch Emby Player"; Flags: nowait postinstall skipifsilent

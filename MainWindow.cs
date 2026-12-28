@@ -65,6 +65,7 @@ public sealed partial class MainWindow : Window {
     record Nav(string Section,string Parent,string Search,int Start,string Sort,bool Desc);
     public MainWindow() {
         Title="Emby Player";
+        StartupLog.Configure(settings);
         StartupLog.Write("MainWindow constructor");
         // Use the default solid system background until the first page is loaded.
         root.RowDefinitions.Add(new(){Height=new GridLength(1,GridUnitType.Star)});
@@ -79,7 +80,28 @@ public sealed partial class MainWindow : Window {
             StartupLog.Write("Root loaded");
             if(StartupLog.SmokeMode){
                 var probe=new DispatcherTimer{Interval=TimeSpan.FromSeconds(2)};
-                probe.Tick+=(_,_)=>{probe.Stop();if(root.ActualWidth>0&&root.ActualHeight>0&&page.Children.Count>0){StartupLog.Write("Startup smoke ready");StartupLog.MarkReady();}};
+                probe.Tick+=async (_,_)=>{
+                    probe.Stop();if(root.ActualWidth<=0||root.ActualHeight<=0||page.Children.Count==0){Environment.Exit(1);return;}
+                    try{
+                        var sample=Environment.GetEnvironmentVariable("EMBY_PLAYER_SMOKE_VIDEO");
+                        if(!string.IsNullOrEmpty(sample)){
+                            busy=true;settings.Hardware=false;settings.Passthrough=false;settings.Exclusive=false;
+                            await StartEngine(sample,0,0,"Playback smoke test",false,Quality.All[0]);
+                            bool ok=false;
+                            for(int i=0;i<30;i++){
+                                if(player==null||player.Exited)break;
+                                if(PlayerOptions.Number(await player.Get("time-pos"))>.15&&PlayerOptions.Number(await player.Get("video-params/w"))>0){ok=true;break;}
+                                await Task.Delay(500);
+                            }
+                            if(!ok)throw new InvalidOperationException("No decoded video frames");
+                            await player!.Command("set","pause","yes");
+                            await player.Command("seek","1","absolute+exact");
+                            await StopPlayback();ShowLogin();busy=false;
+                            StartupLog.Playback("Smoke playback decoded video and accepted pause/seek");
+                        }
+                        StartupLog.Write("Startup smoke ready");StartupLog.MarkReady();
+                    }catch(Exception ex){StartupLog.Error("Playback smoke failed",ex);Environment.Exit(1);}
+                };
                 probe.Start();return;
             }
             try{
@@ -138,7 +160,7 @@ public sealed partial class MainWindow : Window {
     }
     Task Search()=>Navigate(new("search",current.Section=="folder"?current.Parent:"",query.Text.Trim(),0,"SortName",false));
     void SwitchPage(FrameworkElement element) {
-        if(player is NativePlayer n)n.Visible(element==playerPage);
+        if(player is EmbeddedPlayer n)n.Visible(element==playerPage);
         if(page.Children.Count==1&&ReferenceEquals(page.Children[0],element))return;
         page.Children.Clear();Put(page,element);
     }
@@ -210,6 +232,9 @@ public sealed partial class MainWindow : Window {
         var server=new TextBox{Header="服务器地址",PlaceholderText="https://emby.example.com",Text=api?.Server??""};
         var username=new TextBox{Header="账号"};var password=new PasswordBox{Header="密码"};
         var accountList=new ComboBox{Header="已保存的服务器",ItemsSource=settings.Accounts.Select(a=>a.User+" · "+a.Server).ToArray(),SelectedIndex=Math.Clamp(settings.LastAccount,-1,settings.Accounts.Count-1)};
+        var logMode=Select("系统应用数据目录","程序安装目录 / logs","自定义目录");logMode.Header="日志保存位置";logMode.SelectedIndex=Math.Clamp(settings.LogMode,0,2);
+        var logDir=new TextBox{Header="自定义日志目录",Text=settings.LogDirectory??""};
+        var logLocation=Text(StartupLog.PathName,12);
         var updates=new CheckBox{Content="启动时检查更新",IsChecked=settings.CheckUpdates};updates.Checked+=(_,_)=>{settings.CheckUpdates=true;Save();};updates.Unchecked+=(_,_)=>{settings.CheckUpdates=false;Save();};
         var theme=Select("跟随系统","浅色","深色");theme.SelectedIndex=Math.Clamp(settings.Theme,0,2);theme.Header="主题";
         theme.SelectionChanged+=(_,_)=>{settings.Theme=theme.SelectedIndex;ApplyTheme();Save();};
@@ -238,6 +263,7 @@ public sealed partial class MainWindow : Window {
             Row(ActionButton("连接已保存账户",async()=>{await ConnectStored(accountList.SelectedIndex);}),ActionButton("移除此账户",async()=>{
                 int i=accountList.SelectedIndex;if(i<0)return;if(i==settings.LastAccount){await StopPlayback();api?.Dispose();api=null;settings.LastAccount=-1;}else if(i<settings.LastAccount)settings.LastAccount--;settings.Accounts.RemoveAt(i);Save();RenderSettings();})),
             server,username,password,ActionButton("登录 / 添加服务器",async()=>{var a=new EmbyApi(server.Text,settings.DeviceId);try{var account=await a.Login(username.Text,password.Password);password.Password="";int i=settings.Accounts.FindIndex(x=>x.Server==account.Server&&x.UserId==account.UserId);if(i<0){i=settings.Accounts.Count;settings.Accounts.Add(account);}else settings.Accounts[i]=account;await UseAccount(a,i);}catch{if(api!=a)a.Dispose();throw;}}),
+            Text("日志与诊断",20),logMode,logDir,Row(ActionButton("选择目录",async()=>{var dir=await PickFolder();if(dir!=null){logDir.Text=dir;logMode.SelectedIndex=2;}}),Btn("保存日志位置",()=>{settings.LogMode=logMode.SelectedIndex;settings.LogDirectory=logDir.Text.Trim();Save();StartupLog.Configure(settings);logLocation.Text=StartupLog.PathName;StartupLog.Write("Log destination changed");status.Text="实际日志位置："+StartupLog.PathName;}),Btn("打开日志目录",()=>{try{var dir=Path.GetDirectoryName(StartupLog.PathName)!;Directory.CreateDirectory(dir);Process.Start(new ProcessStartInfo(dir){UseShellExecute=true});}catch(Exception ex){StartupLog.Error("Open logs",ex);}})),logLocation,
             Text("外观与播放",20),updates,theme,mode,mpvPath,ActionButton("浏览 mpv.exe",async()=>{var p=await PickFile(".exe");if(p!=null)mpvPath.Text=p;}),
             potPath,ActionButton("浏览 PotPlayer",async()=>{var p=await PickFile(".exe");if(p!=null)potPath.Text=p;}),
             q,customMbps,customWidth,autoReduce,cache,cacheDisk,hardware,spdif,exclusive,sdr,autoNext,Text("字幕",20),font,fontSize,color,border,subPos,slang,alang,encoding,ass,

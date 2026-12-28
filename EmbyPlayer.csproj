@@ -6,7 +6,7 @@
     <SelfContained>true</SelfContained><RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-$(Platform)</RuntimeIdentifier>
     <Platforms>x64;x86</Platforms><PlatformTarget>$(Platform)</PlatformTarget>
     <Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><RootNamespace>EmbyPlayer</RootNamespace>
-    <Version>0.3.2</Version>
+    <Version>0.4.0</Version>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.6.250205002"/>

@@ -94,16 +94,27 @@ internal sealed class ExternalMpv : IPlayer {
     readonly SemaphoreSlim gate=new(1,1);
     int request;
     ExternalMpv(Process p,NamedPipeClientStream stream){process=p;pipe=stream;reader=new(stream,Encoding.UTF8,false,4096,true);writer=new(stream,new UTF8Encoding(false),4096,true){AutoFlush=true,NewLine="\n"};}
-    public static async Task<ExternalMpv> Start(string exe,Settings settings) {
+    public static async Task<ExternalMpv> Start(string exe,Settings settings,nint host=default) {
         if(!File.Exists(exe))throw new FileNotFoundException("请选择独立 mpv.exe");
         string name="EmbyPlayer-"+Guid.NewGuid().ToString("N");
-        var info=new ProcessStartInfo(exe){UseShellExecute=false,CreateNoWindow=true};
+        var info=new ProcessStartInfo(exe){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Path.GetDirectoryName(exe)??AppContext.BaseDirectory,RedirectStandardError=true,RedirectStandardOutput=true};
         info.ArgumentList.Add("--no-config");info.ArgumentList.Add("--force-window=yes");info.ArgumentList.Add("--input-ipc-server=\\\\.\\pipe\\"+name);
-        foreach(var (key,value) in PlayerOptions.Build(settings)){
-            if(key is "osc" or "input-default-bindings")continue;
+        if(host!=0)info.ArgumentList.Add("--wid="+host.ToInt64().ToString(CultureInfo.InvariantCulture));
+        var options=PlayerOptions.Build(settings);
+        // Prefer the broadly compatible D3D11 path for the isolated embedded process.
+        if(host!=0){options["vo"]="gpu";options["gpu-api"]="d3d11";options["osc"]="no";}
+        foreach(var (key,value) in options){
+            if(host==0&&key is ("osc" or "input-default-bindings"))continue;
+            if(key=="audio-spdif"&&value=="")continue;
+            if(key=="target-trc"&&value=="auto")continue;
             info.ArgumentList.Add("--"+key+"="+value);
         }
-        var p=Process.Start(info)??throw new InvalidOperationException("mpv 启动失败");var stream=new NamedPipeClientStream(".",name,PipeDirection.InOut,PipeOptions.Asynchronous);
+        var p=Process.Start(info)??throw new InvalidOperationException("mpv 启动失败");
+        // Do not persist arbitrary mpv messages: they can contain authenticated URLs.
+        p.ErrorDataReceived+=(_,e)=>{if(e.Data!=null&&(e.Data.Contains("error",StringComparison.OrdinalIgnoreCase)||e.Data.Contains("failed",StringComparison.OrdinalIgnoreCase)))StartupLog.Playback("mpv reported an error (message withheld for privacy)");};
+        p.OutputDataReceived+=(_,e)=>{};
+        p.BeginErrorReadLine();p.BeginOutputReadLine();
+        var stream=new NamedPipeClientStream(".",name,PipeDirection.InOut,PipeOptions.Asynchronous);
         try{await stream.ConnectAsync(10000);return new(p,stream);}catch{stream.Dispose();try{if(!p.HasExited)p.Kill();}catch{}p.Dispose();throw;}
     }
     public bool Exited {get{try{return process.HasExited;}catch{return true;}}}
@@ -113,12 +124,42 @@ internal sealed class ExternalMpv : IPlayer {
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(4));var id=++request;
             var line=JsonSerializer.Serialize(new{command,request_id=id});
             await writer.WriteLineAsync(line.AsMemory(),timeout.Token);
-            while(true){var response=await reader.ReadLineAsync(timeout.Token)??throw new IOException("mpv IPC 已关闭");using var doc=JsonDocument.Parse(response);var root=doc.RootElement;if(root.N("request_id")!=id)continue;if(root.S("error")!="success")throw new InvalidOperationException("mpv IPC: "+root.S("error"));return root.P("data").Clone();}
+            while(true){var response=await reader.ReadLineAsync(timeout.Token)??throw new IOException("mpv IPC 已关闭");using var doc=JsonDocument.Parse(response);var root=doc.RootElement;if(root.N("request_id")!=id)continue;if(root.S("error")!="success")throw new InvalidOperationException("mpv IPC: "+root.S("error"));var data=root.P("data");return data.ValueKind==JsonValueKind.Undefined?default:data.Clone();}
         }finally{gate.Release();}
     }
     public async Task Command(params string[] args)=>_=await Request(args);
     public async Task<string> Get(string name){try{var v=await Request(new[]{"get_property",name});return v.ValueKind switch{JsonValueKind.String=>v.GetString()??"",JsonValueKind.True=>"yes",JsonValueKind.False=>"no",JsonValueKind.Number=>v.GetRawText(),_=>""};}catch(InvalidOperationException){return "";}}
     public async ValueTask DisposeAsync(){try{if(!Exited){await Command("quit");}}catch{}try{if(!Exited)process.Kill();}catch{}try{writer.Dispose();}catch{}try{reader.Dispose();}catch{}pipe.Dispose();process.Dispose();}
+}
+internal sealed class EmbeddedPlayer : IPlayer {
+    [DllImport("user32.dll",EntryPoint="CreateWindowExW",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)]static extern nint CreateWindowExW(uint ex,string cls,string title,uint style,int x,int y,int w,int h,nint parent,nint menu,nint instance,nint param);
+    [DllImport("user32.dll",SetLastError=true)]static extern bool MoveWindow(nint hwnd,int x,int y,int w,int h,bool repaint);
+    [DllImport("user32.dll")]static extern bool DestroyWindow(nint hwnd);
+    [DllImport("user32.dll")]static extern bool ShowWindow(nint hwnd,int cmd);
+    readonly ExternalMpv engine; nint host; (int,int,int,int)? lastBounds;
+    EmbeddedPlayer(nint hwnd,ExternalMpv process){host=hwnd;engine=process;}
+    public static async Task<EmbeddedPlayer> Start(nint parent,Settings settings){
+        StartupLog.Playback("Create embedded HWND");
+        var hwnd=CreateWindowExW(0,"STATIC","",0x46000000,0,0,4,4,parent,0,0,0);
+        if(hwnd==0)throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        try{
+            var executable=Path.Combine(AppContext.BaseDirectory,"mpv","mpv.exe");
+            StartupLog.Playback("Start bundled mpv child process");
+            var engine=await ExternalMpv.Start(executable,settings,hwnd);
+            StartupLog.Playback("IPC connected");
+            return new(hwnd,engine);
+        }catch{DestroyWindow(hwnd);throw;}
+    }
+    public bool Exited=>engine.Exited;
+    public Task Command(params string[] args)=>engine.Command(args);
+    public Task<string> Get(string name)=>engine.Get(name);
+    public void Resize(int x,int y,int w,int h){
+        if(host==0||w<1||h<1)return;
+        var bounds=(x,y,w,h);if(lastBounds==bounds)return;
+        if(MoveWindow(host,x,y,w,h,true))lastBounds=bounds;
+    }
+    public void Visible(bool visible){if(host!=0)ShowWindow(host,visible?5:0);}
+    public async ValueTask DisposeAsync(){try{await engine.DisposeAsync();}finally{if(host!=0){DestroyWindow(host);host=0;}}}
 }
 internal static class Disc {
     public static string Resolve(string path) {

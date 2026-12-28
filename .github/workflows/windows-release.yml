@@ -62,14 +62,18 @@ jobs:
           Copy-Item $dll.FullName publish/
           $release | ConvertTo-Json -Depth 10 | Set-Content publish/mpv-build.json
           @("mpv upstream: https://github.com/mpv-player/mpv","Windows build source and scripts: https://github.com/shinchiro/mpv-winbuild-cmake","Build release: $($release.html_url)","Third-party redistribution compliance must be reviewed before public release.") | Set-Content publish/THIRD-PARTY.txt
-      - name: Verify application startup
+      - name: Verify application startup and embedded video playback
         shell: pwsh
         run: |
           $env:EMBY_PLAYER_SMOKE_READY = Join-Path $env:RUNNER_TEMP "emby-ready-$env:ARCH.txt"
           Remove-Item $env:EMBY_PLAYER_SMOKE_READY -ErrorAction SilentlyContinue
+          $env:EMBY_PLAYER_SMOKE_VIDEO = Join-Path $env:RUNNER_TEMP "emby-sample-$env:ARCH.avi"
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress; if ($LASTEXITCODE) { throw 'ffmpeg installation failed' }; $env:Path += ";C:\ProgramData\chocolatey\bin" }
+          & ffmpeg -hide_banner -loglevel error -y -f lavfi -i 'testsrc2=size=320x180:rate=15' -t 12 -c:v mpeg4 -q:v 5 $env:EMBY_PLAYER_SMOKE_VIDEO
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to generate local video fixture' }
           $p = Start-Process (Resolve-Path publish/EmbyPlayer.exe) -WorkingDirectory (Resolve-Path publish) -PassThru
           try {
-            $deadline = (Get-Date).AddSeconds(45)
+            $deadline = (Get-Date).AddSeconds(90)
             while (!(Test-Path $env:EMBY_PLAYER_SMOKE_READY) -and (Get-Date) -lt $deadline) {
               $p.Refresh()
               if ($p.HasExited) { throw "App exited before rendering: $($p.ExitCode)" }
@@ -83,7 +87,7 @@ jobs:
             $log = Join-Path $env:LOCALAPPDATA 'EmbyPlayer/logs/startup.log'
             if (Test-Path $log) { Get-Content $log }
             if (!$p.HasExited) { Stop-Process -Id $p.Id -Force }
-            Remove-Item Env:EMBY_PLAYER_SMOKE_READY -ErrorAction SilentlyContinue
+            Remove-Item Env:EMBY_PLAYER_SMOKE_READY,Env:EMBY_PLAYER_SMOKE_VIDEO -ErrorAction SilentlyContinue
           }
       - name: Package
         shell: pwsh
@@ -122,5 +126,5 @@ jobs:
             }
           }
           Get-ChildItem packages -File | Where-Object Extension -in '.exe','.zip' | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Set-Content packages/SHA256SUMS.txt
-          gh release create "v0.3.2-build-${{ github.run_number }}" packages/EmbyPlayer-Setup-x64.exe packages/EmbyPlayer-Portable-x64.zip packages/EmbyPlayer-Setup-x86.exe packages/EmbyPlayer-Portable-x86.zip packages/SHA256SUMS.txt --draft --title "Emby Player v0.3.2 validation" --notes "Validate both architectures and licensing before publishing with stable tag v0.3.2."
+          gh release create "v0.4.0-build-${{ github.run_number }}" packages/EmbyPlayer-Setup-x64.exe packages/EmbyPlayer-Portable-x64.zip packages/EmbyPlayer-Setup-x86.exe packages/EmbyPlayer-Portable-x86.zip packages/SHA256SUMS.txt --draft --title "Emby Player v0.4.0 validation" --notes "Validate both architectures and licensing before publishing with stable tag v0.4.0."
           if ($LASTEXITCODE) { throw 'Release creation failed' }
