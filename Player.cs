@@ -176,7 +176,8 @@ internal sealed class ExternalMpv : IPlayer {
                 if(key=="target-trc"&&value=="auto")continue;
                 config.Add(key);config.Add(value);
             }
-            await engine.Command(config.ToArray());
+            try{await engine.Command(config.ToArray());}
+            catch(InvalidOperationException ex){StartupLog.Playback("Initialization response: "+ex.Message);throw;}
             StartupLog.Playback("Worker initialized");
             return engine;
         }catch(Exception ex){

@@ -58,10 +58,21 @@ jobs:
           $dll = Get-ChildItem native -Recurse -File | Where-Object { $_.Name -in 'libmpv-2.dll','mpv-2.dll' } | Select-Object -First 1
           if (!$dll -or !(Test-Path publish/mpv/mpv.exe)) { throw 'Missing playback binaries' }
           Copy-Item $dll.FullName publish/engine/
-          Get-ChildItem $dll.DirectoryName -Filter '*.dll' | Copy-Item -Destination publish/engine/ -Force
+          foreach ($folder in @($dll.DirectoryName, (Resolve-Path publish/mpv).Path)) {
+            Get-ChildItem $folder -Filter '*.dll' -File | ForEach-Object {
+              $target = Join-Path (Resolve-Path publish/engine) $_.Name
+              if (!(Test-Path $target)) { Copy-Item $_.FullName $target }
+            }
+          }
           Write-Host "Engine DLL: $($dll.Name); mpv asset: $($exe.name); libmpv asset: $($dev.name)"
           $release | ConvertTo-Json -Depth 10 | Set-Content publish/mpv-build.json
           @("mpv upstream: https://github.com/mpv-player/mpv","Windows build source and scripts: https://github.com/shinchiro/mpv-winbuild-cmake","Build release: $($release.html_url)","Third-party redistribution compliance must be reviewed before public release.") | Set-Content publish/THIRD-PARTY.txt
+      - name: Verify x64 native library and client API
+        shell: pwsh
+        run: |
+          $engine = Resolve-Path publish/engine/EmbyPlayer.Engine.exe
+          & $engine --probe
+          if ($LASTEXITCODE -ne 0) { throw 'Native libmpv probe failed; see exact Win32 or API error above' }
       - name: Verify application startup and embedded video playback
         shell: pwsh
         run: |
