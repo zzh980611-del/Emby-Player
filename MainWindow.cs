@@ -73,7 +73,7 @@ public sealed partial class MainWindow : Window {
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1280,820));
         AppWindow.Closing+=async (_,e)=>{if(closing)return;e.Cancel=true;closing=true;timer.Stop();downloadCancellation?.Cancel();while(busy)await Task.Delay(100);await StopPlayback();api?.Dispose();Close();};
         root.SizeChanged+=(_,_)=>ResizeVideo();
-        root.Loaded+=async (_,_)=>{if(initialized)return;initialized=true;await Safe(async()=>{if(settings.LastAccount>=0&&settings.LastAccount<settings.Accounts.Count){try{await ConnectStored(settings.LastAccount);return;}catch{status.Text="保存的登录已失效，请重新连接。";}}ShowSettings();});};
+        root.Loaded+=async (_,_)=>{if(initialized)return;initialized=true;await Safe(async()=>{if(settings.LastAccount>=0&&settings.LastAccount<settings.Accounts.Count){try{await ConnectStored(settings.LastAccount);return;}catch{status.Text="保存的登录已失效，请重新连接。";}}ShowSettings();});if(settings.CheckUpdates)await Safe(async()=>{try{await CheckUpdate(false);}catch{}});};
         timer.Tick+=async (_,_)=>await Tick();
         BuildLibrary();BuildPlayer();ShowLibrary();timer.Start();
     }
@@ -103,6 +103,7 @@ public sealed partial class MainWindow : Window {
         nav.Children.Add(ActionButton("打开本地文件",OpenLocal));
         nav.Children.Add(ActionButton("打开蓝光 ISO / BDMV",OpenDisc));
         nav.Children.Add(Btn("设置 / 服务器",ShowSettings));
+        nav.Children.Add(ActionButton("检查更新",()=>CheckUpdate(true)));
         var navScroll=Scroll(nav);navScroll.Margin=new Thickness(18,18,10,10);Put(frame,navScroll);
         page.Margin=new Thickness(12,18,18,8);Put(frame,page,0,1);
         sort.ItemsSource=new[]{"名称","添加时间","发行年份","评分","观看时间"};sort.SelectedIndex=0;
@@ -170,6 +171,7 @@ public sealed partial class MainWindow : Window {
         var server=new TextBox{Header="服务器地址",PlaceholderText="https://emby.example.com",Text=api?.Server??""};
         var username=new TextBox{Header="账号"};var password=new PasswordBox{Header="密码"};
         var accountList=new ComboBox{Header="已保存的服务器",ItemsSource=settings.Accounts.Select(a=>a.User+" · "+a.Server).ToArray(),SelectedIndex=settings.LastAccount};
+        var updates=new CheckBox{Content="启动时检查更新",IsChecked=settings.CheckUpdates};updates.Checked+=(_,_)=>{settings.CheckUpdates=true;Save();};updates.Unchecked+=(_,_)=>{settings.CheckUpdates=false;Save();};
         var theme=Select("跟随系统","浅色","深色");theme.SelectedIndex=Math.Clamp(settings.Theme,0,2);theme.Header="主题";
         theme.SelectionChanged+=(_,_)=>{settings.Theme=theme.SelectedIndex;ApplyTheme();Save();};
         var mode=Select("内置 libmpv","独立 mpv","PotPlayer");mode.Header="默认播放器";mode.SelectedIndex=Math.Clamp(settings.Mode,0,2);
@@ -197,7 +199,7 @@ public sealed partial class MainWindow : Window {
             Row(ActionButton("连接已保存账户",async()=>{await ConnectStored(accountList.SelectedIndex);}),ActionButton("移除此账户",async()=>{
                 int i=accountList.SelectedIndex;if(i<0)return;if(i==settings.LastAccount){await StopPlayback();api?.Dispose();api=null;settings.LastAccount=-1;}else if(i<settings.LastAccount)settings.LastAccount--;settings.Accounts.RemoveAt(i);Save();RenderSettings();})),
             server,username,password,ActionButton("登录 / 添加服务器",async()=>{var a=new EmbyApi(server.Text,settings.DeviceId);try{var account=await a.Login(username.Text,password.Password);password.Password="";int i=settings.Accounts.FindIndex(x=>x.Server==account.Server&&x.UserId==account.UserId);if(i<0){i=settings.Accounts.Count;settings.Accounts.Add(account);}else settings.Accounts[i]=account;await UseAccount(a,i);}catch{if(api!=a)a.Dispose();throw;}}),
-            Text("外观与播放",20),theme,mode,mpvPath,ActionButton("浏览 mpv.exe",async()=>{var p=await PickFile(".exe");if(p!=null)mpvPath.Text=p;}),
+            Text("外观与播放",20),updates,theme,mode,mpvPath,ActionButton("浏览 mpv.exe",async()=>{var p=await PickFile(".exe");if(p!=null)mpvPath.Text=p;}),
             potPath,ActionButton("浏览 PotPlayer",async()=>{var p=await PickFile(".exe");if(p!=null)potPath.Text=p;}),
             q,customMbps,customWidth,autoReduce,cache,cacheDisk,hardware,spdif,exclusive,sdr,autoNext,Text("字幕",20),font,fontSize,color,border,subPos,slang,alang,encoding,ass,
             Btn("保存播放设置",()=>{
