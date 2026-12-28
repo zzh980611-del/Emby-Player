@@ -20,3 +20,5 @@ Startup regression: run both architectures without existing settings; verify log
 v0.4.0: Verify home rails, hero backdrop and detail navigation in both themes. Verify custom and installation-directory logs with non-writable-folder fallback; both shortcut options on clean install/upgrade. CI smoke uses a generated AVI to exercise embedded IPC, decode, pause and seek. Reproduce the user's actual Emby playback on Windows; a smoke pass does not establish remote, HDR or device-specific compatibility.
 
 v0.4.1: x64 only; test libmpv worker initialization, private pipe, decoded video, seek, pause and worker cleanup. Test remote Emby sources and actual Windows GPU separately.
+
+Native runtime: inspect mpv-runtime-manifest.json for missing required imports (must be empty), run the worker --probe without MSYS2 installed, and test both packaged executables on a clean Windows x64 machine. Dynamic optional dependencies and GPU drivers require separate verification.

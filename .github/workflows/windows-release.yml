@@ -9,6 +9,7 @@ on:
       - '**/*.csproj'
       - 'installer.iss'
       - 'global.json'
+      - 'scripts/**'
 permissions:
   contents: write
 concurrency:
@@ -39,34 +40,29 @@ jobs:
           if (!(Test-Path publish/EmbyPlayer.exe)) { throw 'Published executable missing' }
           dotnet publish worker/EmbyPlayer.Engine.csproj -c Release -r win-x64 --self-contained true -o publish/engine
           if ($LASTEXITCODE -ne 0 -or !(Test-Path publish/engine/EmbyPlayer.Engine.exe)) { throw 'Worker publish failed' }
-      - name: Obtain playback dependencies
+      - name: Install complete x64 UCRT64 mpv dependency set
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: mingw-w64-ucrt-x86_64-mpv
+      - name: Record native package provenance
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          test -f /ucrt64/bin/libmpv-2.dll
+          test -f /ucrt64/bin/mpv.exe
+          printf 'EMBY_UCRT_BIN=%s\n' "$(cygpath -w /ucrt64/bin)" >> "$(cygpath -u "$GITHUB_ENV")"
+          pacman -Q > publish/mpv-packages.txt
+          pacman -Qi mingw-w64-ucrt-x86_64-mpv > publish/mpv-package-info.txt
+      - name: Bundle and verify recursive PE dependencies
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          $release = Invoke-RestMethod 'https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest'
-          $pattern = 'x86_64'
-          $exe = $release.assets | Where-Object { $_.name -match ("^mpv-($pattern)-.*\.7z$") -and $_.name -notmatch 'v3' } | Select-Object -First 1
-          $dev = $release.assets | Where-Object { $_.name -match ("^mpv-dev-($pattern)-.*\.7z$") -and $_.name -notmatch 'v3' } | Select-Object -First 1
-          if (!$exe -or !$dev) { throw "Compatible $env:ARCH mpv assets not found; supply matching trusted binaries before release" }
-          New-Item -ItemType Directory -Force publish/mpv, native | Out-Null
-          Invoke-WebRequest $exe.browser_download_url -OutFile mpv.7z
-          Invoke-WebRequest $dev.browser_download_url -OutFile dev.7z
-          & 7z x mpv.7z -opublish/mpv -y
-          if ($LASTEXITCODE) { throw 'mpv extraction failed' }
-          & 7z x dev.7z -onative -y
-          if ($LASTEXITCODE) { throw 'libmpv extraction failed' }
-          $dll = Get-ChildItem native -Recurse -File | Where-Object { $_.Name -in 'libmpv-2.dll','mpv-2.dll' } | Select-Object -First 1
-          if (!$dll -or !(Test-Path publish/mpv/mpv.exe)) { throw 'Missing playback binaries' }
-          Copy-Item $dll.FullName publish/engine/
-          foreach ($folder in @($dll.DirectoryName, (Resolve-Path publish/mpv).Path)) {
-            Get-ChildItem $folder -Filter '*.dll' -File | ForEach-Object {
-              $target = Join-Path (Resolve-Path publish/engine) $_.Name
-              if (!(Test-Path $target)) { Copy-Item $_.FullName $target }
-            }
-          }
-          Write-Host "Engine DLL: $($dll.Name); mpv asset: $($exe.name); libmpv asset: $($dev.name)"
-          $release | ConvertTo-Json -Depth 10 | Set-Content publish/mpv-build.json
-          @("mpv upstream: https://github.com/mpv-player/mpv","Windows build source and scripts: https://github.com/shinchiro/mpv-winbuild-cmake","Build release: $($release.html_url)","Third-party redistribution compliance must be reviewed before public release.") | Set-Content publish/THIRD-PARTY.txt
+          python -m pip install --disable-pip-version-check pefile==2024.8.26
+          if ($LASTEXITCODE -ne 0) { throw 'PE inspection dependency installation failed' }
+          python scripts/bundle_mpv.py "$env:EMBY_UCRT_BIN" publish
+          if ($LASTEXITCODE -ne 0) { throw 'Incomplete native runtime; see dependency report' }
+          if (!(Test-Path publish/engine/libmpv-2.dll) -or !(Test-Path publish/mpv/mpv.exe)) { throw 'Missing packaged engines' }
       - name: Verify x64 native library and client API
         shell: pwsh
         run: |

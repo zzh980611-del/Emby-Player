@@ -7,7 +7,7 @@ using System.Text.Json;
 internal static class Program {
     [DllImport("kernel32.dll",EntryPoint="LoadLibraryExW",ExactSpelling=true,CharSet=CharSet.Unicode,SetLastError=true)]
     static extern nint LoadLibraryEx(string path,nint file,uint flags);
-    [DllImport("mpv-2.dll",CallingConvention=CallingConvention.Cdecl)]static extern ulong mpv_client_api_version();
+    [DllImport("mpv-2.dll",CallingConvention=CallingConvention.Cdecl)]static extern uint mpv_client_api_version();
     [DllImport("mpv-2.dll",CallingConvention=CallingConvention.Cdecl)]static extern nint mpv_create();
     [DllImport("mpv-2.dll",CallingConvention=CallingConvention.Cdecl)]static extern int mpv_initialize(nint ctx);
     [DllImport("mpv-2.dll",CallingConvention=CallingConvention.Cdecl)]static extern int mpv_set_option_string(nint ctx,[MarshalAs(UnmanagedType.LPUTF8Str)]string name,[MarshalAs(UnmanagedType.LPUTF8Str)]string value);
