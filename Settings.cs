@@ -34,6 +34,11 @@ public sealed class Settings {
     public bool Sdr { get; set; }
     public bool AutoNext { get; set; } = true;
     public int Quality { get; set; }
+    public int CustomMbps { get; set; } = 50;
+    public int CustomWidth { get; set; } = 3840;
+    public bool AutoReduceQuality { get; set; }
+    public bool CacheOnDisk { get; set; }
+    public string SubEncoding { get; set; } = "auto";
     public int CacheMiB { get; set; } = 256;
     public static Settings Load() { try { return JsonSerializer.Deserialize<Settings>(File.ReadAllText(Path.Combine(Folder,"settings.json"))) ?? new(); } catch { return new(); } }
     public void Save() { Directory.CreateDirectory(Folder); var path=Path.Combine(Folder,"settings.json"); File.WriteAllText(path+".tmp",JsonSerializer.Serialize(this)); File.Move(path+".tmp",path,true); }

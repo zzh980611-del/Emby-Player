@@ -19,6 +19,8 @@ Windows 10/11 x64 native WinUI 3 client. This is source code, not a verified rel
 - Blu-ray menus, AACS/BD+ encrypted discs, network ISO/BDMV browsing and complete seamless branching are not claimed. The current UI opens an unencrypted local/mapped disc. Playlist number entry is not full playlist enumeration.
 - True Dolby Vision output, FEL reconstruction, HDR10+ dynamic metadata passthrough, Dolby MAT/AC-4 and Atmos output are not verified. Source tags and renderer stats are not proof of actual display/receiver output.
 - PotPlayer is not redistributed; its remote URL contains the access token (explicit warning). Its resume/progress/track control is not synchronized. External mpv IPC is intended for the current local session only.
-- Bitrate and resolution requests depend on server-supported transcoding; original mode fails rather than silently transcoding. No automatic network-adaptive bitrate selection yet.
+- Bitrate and resolution requests depend on server-supported transcoding; original mode fails rather than silently transcoding. Optional experimental one-way bitrate reduction after repeated cache stalls; manual custom bitrate and max width settings. No guaranteed adaptive bitrate or automatic quality upgrade.
 - Online subtitle search and download use the configured Emby server provider. A background download manager, robust live adaptive bitrate switching, full playlist enumeration, native Dolby Vision output and actual output-device capability detection are not yet implemented.
 - This public repo contains no server credentials. Use HTTPS when possible. Only connect to a trusted server, since playback engines may follow media redirects.
+
+Additional source changes: compact overlay, topmost toggle, frame stepping, custom bitrate/resolution, optional disk cache and subtitle encoding, foreground download progress and cancellation. Still requires Windows build and device validation.

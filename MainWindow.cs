@@ -16,6 +16,8 @@ public sealed partial class MainWindow : Window {
     readonly Grid root=new();
     readonly Grid frame=new();
     readonly TextBlock status=new(){TextWrapping=TextWrapping.Wrap,FontSize=12,Opacity=.8};
+    readonly Button cancelDownload=new(){Content="取消下载",Visibility=Visibility.Collapsed};
+    CancellationTokenSource? downloadCancellation;
     readonly TextBlock heading=new(){FontSize=26,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold};
     readonly TextBox query=new(){PlaceholderText="搜索电影、剧集",MinWidth=190};
     readonly ComboBox sort=new(){Width=130};
@@ -66,10 +68,10 @@ public sealed partial class MainWindow : Window {
         SystemBackdrop=new MicaBackdrop();
         root.RowDefinitions.Add(new(){Height=new GridLength(1,GridUnitType.Star)});
         root.RowDefinitions.Add(new(){Height=GridLength.Auto});
-        root.Children.Add(frame);Grid.SetRow(status,1);status.Margin=new Thickness(20,8,20,10);root.Children.Add(status);
+        root.Children.Add(frame);var footer=new Grid{Margin=new Thickness(20,8,20,10)};footer.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});footer.ColumnDefinitions.Add(new(){Width=GridLength.Auto});Put(footer,status);Put(footer,cancelDownload,0,1);Grid.SetRow(footer,1);root.Children.Add(footer);cancelDownload.Click+=(_,_)=>downloadCancellation?.Cancel();
         Content=root;ApplyTheme();
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1280,820));
-        AppWindow.Closing+=async (_,e)=>{if(closing)return;e.Cancel=true;closing=true;timer.Stop();while(busy)await Task.Delay(100);await StopPlayback();api?.Dispose();Close();};
+        AppWindow.Closing+=async (_,e)=>{if(closing)return;e.Cancel=true;closing=true;timer.Stop();downloadCancellation?.Cancel();while(busy)await Task.Delay(100);await StopPlayback();api?.Dispose();Close();};
         root.SizeChanged+=(_,_)=>ResizeVideo();
         root.Loaded+=async (_,_)=>{if(initialized)return;initialized=true;await Safe(async()=>{if(settings.LastAccount>=0&&settings.LastAccount<settings.Accounts.Count){try{await ConnectStored(settings.LastAccount);return;}catch{status.Text="保存的登录已失效，请重新连接。";}}ShowSettings();});};
         timer.Tick+=async (_,_)=>await Tick();
@@ -185,17 +187,22 @@ public sealed partial class MainWindow : Window {
         var sdr=new CheckBox{Content="HDR 转 SDR",IsChecked=settings.Sdr};
         var autoNext=new CheckBox{Content="自动播放当前列表下一集",IsChecked=settings.AutoNext};
         var cache=new NumberBox{Header="预读缓存 MiB",Value=settings.CacheMiB,Minimum=64,Maximum=4096};
-        var q=new ComboBox{Header="默认画质",ItemsSource=Quality.All,SelectedIndex=Math.Clamp(settings.Quality,0,Quality.All.Length-1)};
+        var q=new ComboBox{Header="默认画质",ItemsSource=Quality.Options(settings),SelectedIndex=Math.Clamp(settings.Quality,0,Quality.All.Length)};
+        var customMbps=new NumberBox{Header="自定义码率上限 Mbps",Minimum=1,Maximum=500,Value=settings.CustomMbps};
+        var customWidth=new NumberBox{Header="自定义最大宽度（像素）",Minimum=320,Maximum=7680,Value=settings.CustomWidth};
+        var autoReduce=new CheckBox{Content="连续缓冲时自动尝试降低码率（实验）",IsChecked=settings.AutoReduceQuality};
+        var cacheDisk=new CheckBox{Content="允许 mpv 使用磁盘缓存",IsChecked=settings.CacheOnDisk};
+        var encoding=new TextBox{Header="字幕编码（auto、UTF-8、GB18030 等）",Text=settings.SubEncoding};
         var form=Col(Text("设置",28),Text("服务器与账户",20),accountList,
             Row(ActionButton("连接已保存账户",async()=>{await ConnectStored(accountList.SelectedIndex);}),ActionButton("移除此账户",async()=>{
                 int i=accountList.SelectedIndex;if(i<0)return;if(i==settings.LastAccount){await StopPlayback();api?.Dispose();api=null;settings.LastAccount=-1;}else if(i<settings.LastAccount)settings.LastAccount--;settings.Accounts.RemoveAt(i);Save();RenderSettings();})),
             server,username,password,ActionButton("登录 / 添加服务器",async()=>{var a=new EmbyApi(server.Text,settings.DeviceId);try{var account=await a.Login(username.Text,password.Password);password.Password="";int i=settings.Accounts.FindIndex(x=>x.Server==account.Server&&x.UserId==account.UserId);if(i<0){i=settings.Accounts.Count;settings.Accounts.Add(account);}else settings.Accounts[i]=account;await UseAccount(a,i);}catch{if(api!=a)a.Dispose();throw;}}),
             Text("外观与播放",20),theme,mode,mpvPath,ActionButton("浏览 mpv.exe",async()=>{var p=await PickFile(".exe");if(p!=null)mpvPath.Text=p;}),
             potPath,ActionButton("浏览 PotPlayer",async()=>{var p=await PickFile(".exe");if(p!=null)potPath.Text=p;}),
-            q,cache,hardware,spdif,exclusive,sdr,autoNext,Text("字幕",20),font,fontSize,color,border,subPos,slang,alang,ass,
+            q,customMbps,customWidth,autoReduce,cache,cacheDisk,hardware,spdif,exclusive,sdr,autoNext,Text("字幕",20),font,fontSize,color,border,subPos,slang,alang,encoding,ass,
             Btn("保存播放设置",()=>{
                 if(!System.Text.RegularExpressions.Regex.IsMatch(color.Text,@"^#[0-9a-fA-F]{8}$")){status.Text="字幕颜色必须是 #AARRGGBB";return;}
-                settings.Mode=mode.SelectedIndex;settings.MpvPath=mpvPath.Text.Trim();settings.PotPath=potPath.Text.Trim();settings.Quality=q.SelectedIndex;
+                settings.Mode=mode.SelectedIndex;settings.MpvPath=mpvPath.Text.Trim();settings.PotPath=potPath.Text.Trim();settings.Quality=q.SelectedIndex;settings.CustomMbps=(int)Bound(customMbps.Value,50,1,500);settings.CustomWidth=(int)Bound(customWidth.Value,3840,320,7680);settings.AutoReduceQuality=autoReduce.IsChecked==true;settings.CacheOnDisk=cacheDisk.IsChecked==true;settings.SubEncoding=encoding.Text.Trim()==""?"auto":encoding.Text.Trim();
                 settings.Font=font.Text.Trim()==""?"Microsoft YaHei":font.Text.Trim();settings.FontSize=Bound(fontSize.Value,40,10,100);settings.SubColor=color.Text;settings.Border=Bound(border.Value,2,0,10);settings.SubPosition=Bound(subPos.Value,95,0,100);
                 settings.SubLanguages=slang.Text;settings.AudioLanguages=alang.Text;settings.OverrideAss=ass.IsChecked==true;settings.Hardware=hardware.IsChecked==true;settings.Passthrough=spdif.IsChecked==true;settings.Exclusive=exclusive.IsChecked==true;settings.Sdr=sdr.IsChecked==true;settings.AutoNext=autoNext.IsChecked==true;settings.CacheMiB=(int)Bound(cache.Value,256,64,4096);Save();status.Text="设置已保存，下次播放生效。";
             }),
@@ -223,7 +230,7 @@ public sealed partial class MainWindow : Window {
         var item=await api.Detail(selected.Id);
         var choices=await api.Sources(item);
         var version=new ComboBox{Header="影片版本",ItemsSource=choices,SelectedIndex=choices.Length>0?0:-1,HorizontalAlignment=HorizontalAlignment.Stretch};
-        var q=new ComboBox{Header="画质 / 码率",ItemsSource=Quality.All,SelectedIndex=Math.Clamp(settings.Quality,0,Quality.All.Length-1)};
+        var q=new ComboBox{Header="画质 / 码率",ItemsSource=Quality.Options(settings),SelectedIndex=Math.Clamp(settings.Quality,0,Quality.All.Length)};
         var mode=Select("内置播放器","独立 mpv","PotPlayer");mode.Header="播放方式";mode.SelectedIndex=Math.Clamp(settings.Mode,0,2);
         var resume=new CheckBox{Content="从 "+FormatTime(item.Resume/(double)TimeSpan.TicksPerSecond)+" 继续观看",IsChecked=item.Resume>0,IsEnabled=item.Resume>0};
         var info=Text("");void UpdateInfo(){if(version.SelectedItem is StreamChoice s)info.Text=MediaDescription(s.Data);}
@@ -250,7 +257,11 @@ public sealed partial class MainWindow : Window {
         string ext=source.Data.S("Container").Split(',')[0];if(!System.Text.RegularExpressions.Regex.IsMatch(ext,"^[a-zA-Z0-9]{1,8}$"))ext="mkv";
         p.FileTypeChoices.Add("原始媒体文件",new List<string>{"."+ext});p.SuggestedFileName=string.Concat(item.Name.Select(c=>Path.GetInvalidFileNameChars().Contains(c)?'_':c));var file=await p.PickSaveFileAsync();if(file==null)return;
         status.Text="正在下载原始文件…";
-        try{await api.Download(item,source,file.Path,new Progress<long>(n=>status.Text=$"已下载 {n/1048576.0:0.0} MiB"));status.Text="下载完成，可使用本地文件播放。";}catch{status.Text="下载未完成，目标文件可能不完整。";throw;}
+        using var cts=new CancellationTokenSource();downloadCancellation=cts;cancelDownload.Visibility=Visibility.Visible;
+        try{await api.Download(item,source,file.Path,new Progress<long>(n=>status.Text=$"已下载 {n/1048576.0:0.0} MiB"),cts.Token);status.Text="下载完成，可使用本地文件播放。";}
+        catch(OperationCanceledException){status.Text="已取消下载，目标文件可能不完整。";}
+        catch{status.Text="下载未完成，目标文件可能不完整。";throw;}
+        finally{downloadCancellation=null;cancelDownload.Visibility=Visibility.Collapsed;}
     }
     static string FormatTime(double t){var time=TimeSpan.FromSeconds(Math.Clamp(t,0,36000000));return time.TotalHours>=1?$"{(int)time.TotalHours:00}:{time.Minutes:00}:{time.Seconds:00}":$"{time.Minutes:00}:{time.Seconds:00}";}
 

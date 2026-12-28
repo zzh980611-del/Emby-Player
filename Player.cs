@@ -17,7 +17,7 @@ internal static class PlayerOptions {
     public static Dictionary<string,string> Build(Settings s)=>new() {
         ["vo"]="gpu-next",["gpu-api"]="d3d11",["hwdec"]=s.Hardware?"auto-safe":"no",
         ["idle"]="yes",["keep-open"]="yes",["cache"]="yes",["demuxer-max-bytes"]=Math.Clamp(s.CacheMiB,64,4096)+"MiB",
-        ["sub-auto"]="fuzzy",["slang"]=s.SubLanguages,["alang"]=s.AudioLanguages,
+        ["sub-auto"]="fuzzy",["sub-codepage"]=s.SubEncoding,["slang"]=s.SubLanguages,["alang"]=s.AudioLanguages,["cache-on-disk"]=s.CacheOnDisk?"yes":"no",
         ["sub-font"]=s.Font,["sub-font-size"]=Num(s.FontSize),["sub-color"]=s.SubColor,
         ["sub-outline-size"]=Num(s.Border),["sub-pos"]=Num(s.SubPosition),["sub-ass-override"]=s.OverrideAss?"force":"yes",
         ["audio-spdif"]=s.Passthrough?"ac3,eac3,dts,dts-hd,truehd":"",
@@ -38,7 +38,7 @@ internal static class PlayerOptions {
     }
 }
 internal sealed class NativePlayer : IPlayer {
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern nint CreateWindowExW(uint ex,string cls,string title,uint style,int x,int y,int w,int h,nint parent,nint menu,nint instance,nint param);
+    [DllImport("user32.dll",EntryPoint="CreateWindowExW",CharSet=CharSet.Unicode,ExactSpelling=true)]static extern nint CreateWindowExW(uint ex,string cls,string title,uint style,int x,int y,int w,int h,nint parent,nint menu,nint instance,nint param);
     [DllImport("user32.dll")]static extern bool MoveWindow(nint hwnd,int x,int y,int w,int h,bool repaint);
     [DllImport("user32.dll")]static extern bool DestroyWindow(nint hwnd);
     [DllImport("user32.dll")]static extern bool ShowWindow(nint hwnd,int cmd);

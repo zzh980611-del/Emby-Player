@@ -8,7 +8,9 @@ namespace EmbyPlayer;
 public sealed partial class MainWindow {
     double? pendingSeek;
     bool tracksLoaded;
-    int statsTick;
+    int statsTick,cacheStallTicks;
+    bool adaptationBlocked,compact;
+    readonly Button pip=new(){Content="小窗"};
     string localPath="",discPath="";
     readonly ComboBox speed=new(){ItemsSource=new[]{"0.5","0.75","1","1.25","1.5","2"},SelectedIndex=2};
     readonly ComboBox ratio=new(){ItemsSource=new[]{"auto","16:9","4:3","21:9"},SelectedIndex=0};
@@ -30,7 +32,7 @@ public sealed partial class MainWindow {
         Put(playerPage,videoHost,1);videoHost.SizeChanged+=(_,_)=>ResizeVideo();videoHost.LayoutUpdated+=(_,_)=>ResizeVideo();
         var controls=new Grid{RowSpacing=6};controls.RowDefinitions.Add(new(){Height=GridLength.Auto});controls.RowDefinitions.Add(new(){Height=GridLength.Auto});
         Put(controls,progress);
-        var bar=Row(pauseButton,ActionButton("−10秒",()=>Command("seek","-10","relative")),ActionButton("+10秒",()=>Command("seek","10","relative")),clock,volume,full);
+        var bar=Row(pauseButton,ActionButton("−10秒",()=>Command("seek","-10","relative")),ActionButton("+10秒",()=>Command("seek","10","relative")),clock,volume,full,pip);
         var barScroll=new ScrollViewer{Content=bar,HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,VerticalScrollBarVisibility=ScrollBarVisibility.Disabled};Put(controls,barScroll,1);Put(playerPage,controls,2);
         audioTracks.Header="音轨";subTracks.Header="主字幕";secondaryTracks.Header="第二字幕";chapterBox.Header="章节";
         versionBox.Header="媒体版本";qualityBox.Header="画质";playerMode.Header="播放引擎";playerMode.ItemsSource=new[]{"内置 libmpv","独立 mpv","PotPlayer"};
@@ -45,7 +47,7 @@ public sealed partial class MainWindow {
                 await Command("set","sub-font-size",PlayerOptions.Num(Bound(liveSize.Value,40,10,100)));
                 await Command("set","sub-pos",PlayerOptions.Num(Bound(liveSubPos.Value,95,0,100)));
             })),
-            Text("倍速"),speed,Text("宽高比"),ratio,chapterBox,ActionButton("跳过片头",SkipIntro),ActionButton("跳过片尾 / 下一集",SkipCredits),ActionButton("下一集",PlayNext),
+            Text("倍速"),speed,Text("宽高比"),ratio,ActionButton("逐帧",()=>Command("frame-step")),ActionButton("后退一帧",()=>Command("frame-back-step")),ActionButton("置顶 / 取消置顶",ToggleTopmost),chapterBox,ActionButton("跳过片头",SkipIntro),ActionButton("跳过片尾 / 下一集",SkipCredits),ActionButton("下一集",PlayNext),
             playlistNumber,ActionButton("切换蓝光标题",ChangeDiscTitle),screenshot,Text("播放统计",18),statistics);
         panel.Margin=new Thickness(12,0,0,0);var side=Scroll(panel);Grid.SetRowSpan(side,2);Put(playerPage,side,1,1);
         pauseButton.Click+=async (_,_)=>await Safe(async()=>{await Command("cycle","pause");await ReportProgress();});
@@ -58,7 +60,7 @@ public sealed partial class MainWindow {
         secondaryTracks.SelectionChanged+=async (_,_)=>{if(!updatingControls&&secondaryTracks.SelectedItem is Track t)await Safe(()=>Command("set","secondary-sid",t.Id));};
         chapterBox.SelectionChanged+=async (_,_)=>{if(!updatingControls&&chapterBox.SelectedItem is Track t)await Safe(()=>Command("set","chapter",t.Id));};
         applyQuality.Click+=async (_,_)=>await Safe(ChangeQuality);
-        full.Click+=(_,_)=>ToggleFull();
+        full.Click+=(_,_)=>ToggleFull();pip.Click+=(_,_)=>ToggleCompact();
         root.KeyDown+=async (_,e)=>{
             if(page.Children.Count==0||page.Children[0]!=playerPage)return;
             if(e.Key==Windows.System.VirtualKey.Escape&&fullscreen){ToggleFull();e.Handled=true;}
@@ -70,6 +72,7 @@ public sealed partial class MainWindow {
         };
     }
     void ToggleFull(){
+        if(compact)ToggleCompact();
         fullscreen=!fullscreen;
         AppWindow.SetPresenter(fullscreen?AppWindowPresenterKind.FullScreen:AppWindowPresenterKind.Overlapped);
         frame.ColumnDefinitions[0].Width=new GridLength(fullscreen?0:190);
@@ -79,6 +82,19 @@ public sealed partial class MainWindow {
         status.Visibility=fullscreen?Visibility.Collapsed:Visibility.Visible;
         page.Margin=fullscreen?new Thickness(0):new Thickness(12,18,18,8);full.Content=fullscreen?"退出全屏":"全屏";ResizeVideo();
     }
+    void ToggleCompact(){
+        if(fullscreen)ToggleFull();
+        compact=!compact;
+        try{AppWindow.SetPresenter(compact?AppWindowPresenterKind.CompactOverlay:AppWindowPresenterKind.Overlapped);}
+        catch{compact=false;status.Text="当前 Windows 不支持小窗模式";}
+        frame.ColumnDefinitions[0].Width=new GridLength(compact?0:190);
+        playerPage.ColumnDefinitions[1].Width=new GridLength(compact?0:262);
+        foreach(var c in frame.Children)if(Grid.GetColumn(c)==0)c.Visibility=compact?Visibility.Collapsed:Visibility.Visible;
+        foreach(var c in playerPage.Children)if(Grid.GetColumn(c)==1)c.Visibility=compact?Visibility.Collapsed:Visibility.Visible;
+        page.Margin=compact?new Thickness(0):new Thickness(12,18,18,8);
+        pip.Content=compact?"退出小窗":"小窗";ResizeVideo();
+    }
+    Task ToggleTopmost(){if(AppWindow.Presenter is OverlappedPresenter p)p.IsAlwaysOnTop=!p.IsAlwaysOnTop;return Task.CompletedTask;}
     void ResizeVideo(){
         if(player is not NativePlayer n||videoHost.XamlRoot==null||page.Children.Count==0||page.Children[0]!=playerPage)return;
         var p=videoHost.TransformToVisual(root).TransformPoint(new Windows.Foundation.Point(0,0));var scale=videoHost.XamlRoot.RasterizationScale;
@@ -101,7 +117,6 @@ public sealed partial class MainWindow {
         if(api==null)throw new InvalidOperationException("请先连接服务器");
         if(mode==2&&!await ConfirmPot())return;
         var client=api;
-        await StopPlayback();
         Playback p;
         string disc="";
         string candidate=version.Data.S("Path");
@@ -110,6 +125,7 @@ public sealed partial class MainWindow {
         }
         if(disc!="")p=new("bd://longest",item.Id,version.Id,Guid.NewGuid().ToString("N"),"DirectPlay",(long)(resume*TimeSpan.TicksPerSecond),version.Data);
         else p=await client.Open(item,version,q,(long)(resume*TimeSpan.TicksPerSecond));
+        await StopPlayback();
         playingItem=item;playingVersion=version;versions=options;playback=p;localPath="";discPath=disc;
         try{await StartEngine(p.Url,mode,resume,item.Label,disc=="",q);}
         catch{await StopPlayback();RebuildLibrary();throw;}
@@ -128,11 +144,11 @@ public sealed partial class MainWindow {
         try{await StartEngine("bd://longest",settings.Mode==2?0:Math.Clamp(settings.Mode,0,1),0,Path.GetFileName(path),false,Quality.All[0]);}catch{await StopPlayback();RebuildLibrary();throw;}
     }
     async Task StartEngine(string path,int mode,double resume,string title,bool remote,Quality q){
-        playingMode=mode;position=0;duration=0;resumeAt=resume;opened=DateTime.UtcNow;reported=opened;started=false;tracksLoaded=false;autoNextPending=false;pendingSeek=null;statsTick=0;loadedSubs.Clear();
+        playingMode=mode;position=0;duration=0;resumeAt=resume;opened=DateTime.UtcNow;reported=opened;started=false;tracksLoaded=false;autoNextPending=false;pendingSeek=null;statsTick=0;cacheStallTicks=0;adaptationBlocked=false;loadedSubs.Clear();
         updatingControls=true;
         try{
             playingTitle.Text=title;statistics.Text=playback==null?"本地媒体":playback.Method+"（服务器选择）\n"+MediaDescription(playback.Source);
-            versionBox.ItemsSource=versions;versionBox.SelectedItem=playingVersion;qualityBox.SelectedItem=q;playerMode.SelectedIndex=mode;
+            versionBox.ItemsSource=versions;versionBox.SelectedItem=playingVersion;qualityBox.ItemsSource=Quality.Options(settings);qualityBox.SelectedItem=q;playerMode.SelectedIndex=mode;
             liveSize.Value=settings.FontSize;liveSubPos.Value=settings.SubPosition;primaryDelay.Value=secondaryDelay.Value=audioDelay.Value=0;
             progress.Value=0;progress.Maximum=1;progress.IsEnabled=false;clock.Text="00:00 / 00:00";
             audioTracks.ItemsSource=subTracks.ItemsSource=secondaryTracks.ItemsSource=chapterBox.ItemsSource=null;
@@ -258,9 +274,24 @@ public sealed partial class MainWindow {
             finally{updatingControls=false;}
             if((DateTime.UtcNow-reported).TotalSeconds>=10)await ReportProgress();
             if(++statsTick%5==1)await UpdateStatistics(p);
+            if(await TryReduceQuality(p))return;
             if(PlayerOptions.Yes(await p.Get("eof-reached"))&&!autoNextPending){autoNextPending=true;if(settings.AutoNext&&playingItem?.Type=="Episode"){if(await TryNext())return;}status.Text="播放结束";}
         }catch(Exception ex){status.Text="播放状态读取失败："+ex.Message;}
         finally{busy=false;ticking=false;}
+    }
+    async Task<bool> TryReduceQuality(IPlayer p){
+        if(!settings.AutoReduceQuality||adaptationBlocked||playback==null||playingItem==null||playingVersion==null||discPath!=""||playingMode==2)return false;
+        if((DateTime.UtcNow-opened).TotalSeconds<25||PlayerOptions.Yes(await p.Get("pause"))||PlayerOptions.Yes(await p.Get("seeking"))){cacheStallTicks=0;return false;}
+        if(!PlayerOptions.Yes(await p.Get("paused-for-cache"))){cacheStallTicks=0;return false;}
+        if(++cacheStallTicks<10)return false;
+        cacheStallTicks=0;var currentQ=qualityBox.SelectedItem as Quality??Quality.All[0];
+        var sourceMbps=playingVersion.Data.N("Bitrate")/1000000.0;
+        var upper=currentQ.Mbps>0?currentQ.Mbps:(sourceMbps>0?sourceMbps:80);
+        var lower=Quality.All.Where(q=>q.Mbps>0&&q.Mbps<upper*.8&&(currentQ.Width==0||q.Width<=currentQ.Width)).OrderByDescending(q=>q.Mbps).ThenByDescending(q=>q.Width).FirstOrDefault();
+        if(lower==null){adaptationBlocked=true;return false;}
+        var item=playingItem;var version=playingVersion;var options=versions;var pos=position;
+        try{await StartRemote(item,version,options,lower,playingMode,pos);status.Text="检测到持续缓冲，已尝试切换到 "+lower.Name;return true;}
+        catch{adaptationBlocked=true;status.Text="自动降画质失败，请手动选择画质。";return false;}
     }
     async Task UpdateStatistics(IPlayer p){
         var w=await p.Get("video-params/w");var h=await p.Get("video-params/h");var bitrate=PlayerOptions.Number(await p.Get("video-bitrate"))/1000000;
@@ -286,7 +317,7 @@ public sealed partial class MainWindow {
         var q=qualityBox.SelectedItem as Quality??Quality.All[0];await StartRemote(item,sources[0],sources,q,playingMode,0);return true;
     }
     async Task StopPlayback(){
-        if(fullscreen)ToggleFull();
+        if(fullscreen)ToggleFull();if(compact)ToggleCompact();
         var p=player;var session=playback;var client=api;
         player=null;playback=null;
         if(p!=null){
