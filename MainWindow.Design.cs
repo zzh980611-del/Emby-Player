@@ -49,33 +49,73 @@ public sealed partial class MainWindow {
         }
         RefreshShellColors();return grouped;
     }
-    async Task ShowHome(Nav nav,bool push){
-        if(api==null){ShowLogin();return;}
+    static string ExplainLoadError(Exception ex)=>ex switch{
+        OperationCanceledException=>"请求超时，请检查服务器连接。",
+        HttpRequestException=>"无法连接服务器，请检查网络。",
+        InvalidOperationException when ex.Message.StartsWith("Emby HTTP ",StringComparison.Ordinal)=>ex.Message,
+        _=>"加载异常，详情见诊断日志。"
+    };
+    void ShowLoadError(Nav nav,string message){
+        SwitchPage(Scroll(Col(Text("加载失败",26),Text(message),Row(ActionButton("重试",()=>Navigate(nav,false)),Btn("服务器设置",ShowSettings)))));
+        status.Text=message;
+    }
+    Task ShowHome(Nav nav,bool push){
+        if(api==null){ShowLogin();return Task.CompletedTask;}
         var client=api;
         if(push&&nav!=current)history.Push(current);
         current=nav;MarkNav("home");
-        posterCts?.Cancel();posterCts?.Dispose();posterCts=new();var ct=posterCts.Token;
-        var content=Col(Text("首页",28));SwitchPage(new ScrollViewer{Content=content,VerticalScrollBarVisibility=ScrollBarVisibility.Hidden,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled});status.Text="正在加载首页";
-        var latest=await client.Browse("","latest","",0,"DateCreated",true);
-        var resume=await client.Browse("","resume","",0,"DatePlayed",true);
-        var movies=await client.Browse("","movies","",0,"DateCreated",true);
-        currentItems=latest.Items;
-        content.Children.Clear();
-        var featured=latest.Items.Where(x=>x.Playable).Take(5).ToArray();
-        if(featured.Length>0){
-            var host=new Grid();int index=0;
-            void Render(){
-                var item=featured[index];host.Children.Clear();
-                var action=ActionButton("▶ 查看详情",()=>OpenItem(item));action.CornerRadius=new CornerRadius(20);action.Padding=new Thickness(18,9,18,9);action.Background=Brush(245,245,245);action.Foreground=Brush(20,20,20);
-                var dots=Row(Btn("‹",()=>{index=(index+featured.Length-1)%featured.Length;Render();}),Text((index+1)+" / "+featured.Length),Btn("›",()=>{index=(index+1)%featured.Length;Render();}));
-                Put(host,MakeHero(item,Row(action,dots),ct));
+        var featuredHost=new StackPanel{Spacing=8};
+        var resumeHost=new StackPanel{Spacing=8};
+        var latestHost=new StackPanel{Spacing=8};
+        var moviesHost=new StackPanel{Spacing=8};
+        var content=Col(Text("首页",28),featuredHost,resumeHost,latestHost,moviesHost);
+        SwitchPage(new ScrollViewer{Content=content,VerticalScrollBarVisibility=ScrollBarVisibility.Hidden,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled});
+        var ct=BeginViewLoad();status.Text="正在加载首页，可以切换页面";
+        homeLoadTask=LoadHome(client,featuredHost,resumeHost,latestHost,moviesHost,ct);
+        return Task.CompletedTask;
+    }
+    async Task LoadHome(EmbyApi client,StackPanel featuredHost,StackPanel resumeHost,StackPanel latestHost,StackPanel moviesHost,CancellationToken ct){
+        int failed=0;
+        async Task Section(string label,string section,StackPanel host,Action<MediaItem[]> render){
+            host.Children.Add(Row(new ProgressRing{IsActive=true,Width=20,Height=20},Text("正在加载"+label)));
+            try{
+                using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);deadline.CancelAfter(TimeSpan.FromSeconds(12));
+                var result=await client.Browse("",section,"",0,section=="resume"?"DatePlayed":"DateCreated",true,deadline.Token,18);
+                if(!ActiveView(client,ct))return;
+                host.Children.Clear();
+                render(result.Items);
+            }catch(Exception ex){
+                if(!ActiveView(client,ct))return;
+                failed++;StartupLog.Error("Home section "+section,ex);
+                host.Children.Clear();host.Children.Add(Text(label+" · "+ExplainLoadError(ex),13));
             }
-            Render();content.Children.Add(host);
-        }else content.Children.Add(Text("暂无推荐影片",28));
-        if(resume.Items.Length>0)content.Children.Add(MakeRail("继续观看",resume.Items.Take(15),true,()=>Navigate(new("resume","","",0,"DatePlayed",true)),ct));
-        if(latest.Items.Length>0)content.Children.Add(MakeRail("最近添加",latest.Items.Take(18),false,()=>Navigate(new("latest","","",0,"DateCreated",true)),ct));
-        if(movies.Items.Length>0)content.Children.Add(MakeRail("电影",movies.Items.Take(18),false,()=>Navigate(new("movies","","",0,"SortName",false)),ct));
-        status.Text="已连接 · "+client.Server;
+        }
+        try{
+            var latest=Section("最近添加","latest",latestHost,items=>{
+                currentItems=items;
+                var featured=items.Where(x=>x.Playable).Take(5).ToArray();
+                if(featured.Length>0){
+                    int index=0;
+                    void Render(){
+                        if(!ActiveView(client,ct))return;
+                        var item=featured[index];featuredHost.Children.Clear();
+                        var action=ActionButton("▶ 查看详情",()=>OpenItem(item));action.CornerRadius=new CornerRadius(20);action.Padding=new Thickness(18,9,18,9);action.Background=Brush(245,245,245);action.Foreground=Brush(20,20,20);
+                        var dots=Row(Btn("‹",()=>{index=(index+featured.Length-1)%featured.Length;Render();}),Text((index+1)+" / "+featured.Length),Btn("›",()=>{index=(index+1)%featured.Length;Render();}));
+                        featuredHost.Children.Add(MakeHero(item,Row(action,dots),ct));
+                    }
+                    Render();
+                }else featuredHost.Children.Add(Text("暂无推荐影片",22));
+                if(items.Length>0)latestHost.Children.Add(MakeRail("最近添加",items,false,()=>Navigate(new("latest","","",0,"DateCreated",true)),ct));
+                else latestHost.Children.Add(Text("最近添加 · 暂无内容",13));
+            });
+            var resume=Section("继续观看","resume",resumeHost,items=>{if(items.Length>0)resumeHost.Children.Add(MakeRail("继续观看",items.Take(15),true,()=>Navigate(new("resume","","",0,"DatePlayed",true)),ct));else resumeHost.Children.Add(Text("继续观看 · 暂无内容",13));});
+            var movies=Section("电影","movies",moviesHost,items=>{if(items.Length>0)moviesHost.Children.Add(MakeRail("电影",items,false,()=>Navigate(new("movies","","",0,"SortName",false)),ct));else moviesHost.Children.Add(Text("电影 · 暂无内容",13));});
+            await Task.WhenAll(latest,resume,movies);
+            if(!ActiveView(client,ct))return;
+            if(failed>0){featuredHost.Children.Add(Row(Text("部分内容未能加载"),ActionButton("重试首页",()=>Navigate(current,false))));}
+            status.Text=failed==0?"首页加载完成":"首页部分加载失败，可重试或切换媒体库";
+            StartupLog.Write("Home completed; failed sections="+failed);
+        }catch(Exception ex){if(ActiveView(client,ct)){StartupLog.Error("Home render",ex);ShowLoadError(current,ExplainLoadError(ex));}}
     }
     Grid MakeHero(MediaItem item,UIElement actions,CancellationToken ct=default){
         var hero=new Grid{Height=520,Background=Brush(31,31,34),CornerRadius=new CornerRadius(12)};

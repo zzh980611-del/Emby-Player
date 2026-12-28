@@ -1,0 +1,55 @@
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using Microsoft.UI.Xaml.Controls;
+namespace EmbyPlayer;
+public sealed partial class MainWindow {
+    sealed class HomeFixtureHandler : HttpMessageHandler {
+        public bool Slow {get;set;}=true;
+        public bool FailMovies {get;set;}
+        public int Requests,Cancelled;
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct){
+            var uri=request.RequestUri!;
+            if(uri.AbsolutePath.Contains("/Images/"))return new(HttpStatusCode.NotFound);
+            if(uri.AbsolutePath.EndsWith("AuthenticateByName"))
+                return Json("{\"AccessToken\":\"fixture-only\",\"User\":{\"Id\":\"test-user\"}}");
+            Interlocked.Increment(ref Requests);
+            try{await Task.Delay(Slow?TimeSpan.FromSeconds(20):TimeSpan.FromMilliseconds(100),ct);}
+            catch(OperationCanceledException){Interlocked.Increment(ref Cancelled);throw;}
+            if(FailMovies&&uri.Query.Contains("IncludeItemTypes=Movie&",StringComparison.Ordinal)==false&&uri.Query.EndsWith("IncludeItemTypes=Movie",StringComparison.Ordinal))
+                return new(HttpStatusCode.ServiceUnavailable);
+            return Json("{\"Items\":[{\"Id\":\"fixture-movie\",\"Name\":\"Test movie\",\"Type\":\"Movie\",\"MediaType\":\"Video\",\"Overview\":\"Local UI fixture\",\"ProductionYear\":2020,\"RunTimeTicks\":120000000}],\"TotalRecordCount\":1}");
+        }
+        static HttpResponseMessage Json(string body)=>new(HttpStatusCode.OK){Content=new StringContent(body,Encoding.UTF8,"application/json")};
+    }
+    async Task VerifyHomeNavigation(){
+        StartupLog.Write("Home smoke: start");
+        var previous=api;var fixture=new HomeFixtureHandler();
+        using var client=new EmbyApi("http://127.0.0.1:1","ci-fixture",fixture);
+        try{
+            await client.Login("fixture","fixture");api=client;
+            var home=new Nav("home","","",0,"SortName",false);
+            // Actual action gate must return before a deliberately stalled API completes.
+            await Safe(()=>Navigate(home,false));
+            var pending=homeLoadTask;
+            if(busy||pending.IsCompleted)throw new InvalidOperationException("Home action did not release gate");
+            bool settingsOpened=false;
+            await Safe(()=>{RenderSettings();settingsOpened=true;return Task.CompletedTask;});
+            if(!settingsOpened||selectedSection!="settings")throw new InvalidOperationException("Settings blocked by loading home");
+            await pending.WaitAsync(TimeSpan.FromSeconds(3));
+            if(fixture.Cancelled==0)throw new InvalidOperationException("Home requests not cancelled");
+            fixture.Slow=false;fixture.FailMovies=true;
+            await Safe(()=>Navigate(home,false));
+            await homeLoadTask.WaitAsync(TimeSpan.FromSeconds(8));
+            if(currentItems.Length==0||!status.Text.Contains("部分加载失败"))throw new InvalidOperationException("Partial home result not displayed");
+            fixture.FailMovies=false;
+            await Safe(()=>Navigate(home,false));
+            await homeLoadTask.WaitAsync(TimeSpan.FromSeconds(8));
+            if(status.Text!="首页加载完成"||page.Children.Count!=1||page.Children[0] is not ScrollViewer scroll||scroll.Content is not StackPanel panel||panel.Children.Count<4)throw new InvalidOperationException("Home not rendered");
+            await Safe(()=>Navigate(new("movies","","",0,"SortName",false),false));
+            for(int i=0;i<30&&gallery.Items.Count==0;i++)await Task.Delay(100);
+            if(gallery.Items.Count==0)throw new InvalidOperationException("Media library did not render");
+            StartupLog.Write("Home smoke: slow cancellation, partial failure, full home and library passed");
+        }finally{CancelViewLoad();posterCts?.Cancel();api=previous;ShowLogin();}
+    }
+}

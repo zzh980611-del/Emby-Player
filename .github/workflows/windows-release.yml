@@ -69,7 +69,7 @@ jobs:
           $engine = Resolve-Path publish/engine/EmbyPlayer.Engine.exe
           & $engine --probe
           if ($LASTEXITCODE -ne 0) { throw 'Native libmpv probe failed; see exact Win32 or API error above' }
-      - name: Verify application startup and embedded video playback
+      - name: Verify application startup, video playback and responsive home
         shell: pwsh
         run: |
           $env:EMBY_PLAYER_SMOKE_READY = Join-Path $env:RUNNER_TEMP "emby-ready-$env:ARCH.txt"
@@ -80,7 +80,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Unable to generate local video fixture' }
           $p = Start-Process (Resolve-Path publish/EmbyPlayer.exe) -WorkingDirectory (Resolve-Path publish) -PassThru
           try {
-            $deadline = (Get-Date).AddSeconds(120)
+            $deadline = (Get-Date).AddSeconds(150)
             while (!(Test-Path $env:EMBY_PLAYER_SMOKE_READY) -and (Get-Date) -lt $deadline) {
               $p.Refresh()
               if ($p.HasExited) { throw "Startup/playback smoke process exited before completing: $($p.ExitCode)" }
@@ -134,5 +134,5 @@ jobs:
             }
           }
           Get-ChildItem packages -File | Where-Object Extension -in '.exe','.zip' | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Set-Content packages/SHA256SUMS.txt
-          gh release create "v0.4.1-build-${{ github.run_number }}" packages/EmbyPlayer-Setup-x64.exe packages/EmbyPlayer-Portable-x64.zip packages/SHA256SUMS.txt --draft --title "Emby Player v0.4.1 validation" --notes "Validate x64 and licensing before publishing with stable tag v0.4.1."
+          gh release create "v0.4.2-build-${{ github.run_number }}" packages/EmbyPlayer-Setup-x64.exe packages/EmbyPlayer-Portable-x64.zip packages/SHA256SUMS.txt --draft --title "Emby Player v0.4.2 validation" --notes "Validate x64 and licensing before publishing with stable tag v0.4.2."
           if ($LASTEXITCODE) { throw 'Release creation failed' }

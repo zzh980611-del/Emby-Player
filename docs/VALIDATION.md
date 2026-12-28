@@ -22,3 +22,5 @@ v0.4.0: Verify home rails, hero backdrop and detail navigation in both themes. V
 v0.4.1: x64 only; test libmpv worker initialization, private pipe, decoded video, seek, pause and worker cleanup. Test remote Emby sources and actual Windows GPU separately.
 
 Native runtime: inspect mpv-runtime-manifest.json for missing required imports (must be empty), run the worker --probe without MSYS2 installed, and test both packaged executables on a clean Windows x64 machine. Dynamic optional dependencies and GPU drivers require separate verification.
+
+v0.4.2: Verify slow and disconnected servers, rapid home/library/settings switching, partial failure, retry and actual artwork loading. CI fixture intentionally delays requests, cancels via settings, injects a failed movie request and then verifies successful home/library. No actual server credentials are used in CI.

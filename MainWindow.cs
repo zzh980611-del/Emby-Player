@@ -29,7 +29,8 @@ public sealed partial class MainWindow : Window {
     readonly Stack<Nav> history=new();
     readonly DispatcherTimer timer=new(){Interval=TimeSpan.FromSeconds(1)};
     readonly SemaphoreSlim posters=new(5);
-    CancellationTokenSource? posterCts;
+    CancellationTokenSource? posterCts,viewLoadCts;
+    Task homeLoadTask=Task.CompletedTask;
     EmbyApi? api;
     MediaItem[] currentItems=Array.Empty<MediaItem>();
     Nav current=new("home","","",0,"SortName",false);
@@ -73,7 +74,7 @@ public sealed partial class MainWindow : Window {
         root.Children.Add(frame);var footer=new Grid{Margin=new Thickness(20,8,20,10)};footer.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});footer.ColumnDefinitions.Add(new(){Width=GridLength.Auto});Put(footer,status);Put(footer,cancelDownload,0,1);Grid.SetRow(footer,1);root.Children.Add(footer);cancelDownload.Click+=(_,_)=>downloadCancellation?.Cancel();
         ApplyTheme();
         try{AppWindow.Resize(new Windows.Graphics.SizeInt32(1280,820));}catch(Exception ex){StartupLog.Error("Window resize",ex);}
-        AppWindow.Closing+=async (_,e)=>{if(closing)return;e.Cancel=true;closing=true;timer.Stop();downloadCancellation?.Cancel();while(busy)await Task.Delay(100);await StopPlayback();api?.Dispose();Close();};
+        AppWindow.Closing+=async (_,e)=>{if(closing)return;e.Cancel=true;closing=true;timer.Stop();CancelViewLoad();posterCts?.Cancel();downloadCancellation?.Cancel();while(busy)await Task.Delay(100);await StopPlayback();api?.Dispose();Close();};
         root.SizeChanged+=(_,_)=>ResizeVideo();
         root.Loaded+=async (_,_)=>{
             if(initialized)return;initialized=true;
@@ -99,6 +100,7 @@ public sealed partial class MainWindow : Window {
                             await StopPlayback();ShowLogin();busy=false;
                             StartupLog.Playback("Smoke playback decoded video and accepted pause/seek");
                         }
+                        await VerifyHomeNavigation();
                         StartupLog.Write("Startup smoke ready");StartupLog.MarkReady();
                     }catch(Exception ex){StartupLog.Error("Playback smoke failed",ex);Environment.Exit(1);}
                 };
@@ -108,7 +110,9 @@ public sealed partial class MainWindow : Window {
                 if(settings.LastAccount>=0&&settings.LastAccount<settings.Accounts.Count){
                     await Safe(async()=>{try{await ConnectStored(settings.LastAccount);}catch(Exception ex){StartupLog.Error("Restore account",ex);status.Text="保存的登录已失效，请重新连接。";ShowLogin();}});
                 }
-                if(settings.CheckUpdates&&!closing)await Safe(async()=>{try{await CheckUpdate(false);}catch(Exception ex){StartupLog.Error("Automatic update check",ex);}});
+                // Do not acquire the global action gate for a startup update check while browsing.
+                if(settings.CheckUpdates&&!closing)StartupLog.Write("Automatic update check deferred until home load completes");
+                if(settings.CheckUpdates&&!closing)_=CheckUpdateWhenIdle();
             }catch(Exception ex){StartupLog.Error("Loaded handler",ex);status.Text="启动部分功能失败，请从左侧设置重试。";}
         };
         timer.Tick+=async (_,_)=>await Tick();
@@ -121,12 +125,16 @@ public sealed partial class MainWindow : Window {
         StartupLog.Write("MainWindow content assigned");
     }
     async Task Safe(Func<Task> action) {
-        if(busy||closing)return;
+        if(closing)return;
+        if(busy){status.Text="正在处理另一项操作，请稍后重试。";return;}
         busy=true;try{await action();}catch(Exception ex){StartupLog.Error("UI action",ex);status.Text="操作未完成："+ex.Message;}finally{busy=false;}
     }
+    async Task CheckUpdateWhenIdle(){
+        try{await homeLoadTask;await Task.Delay(500);if(!closing&&!busy&&player==null&&pot==null)await Safe(async()=>{try{await CheckUpdate(false);}catch(Exception ex){StartupLog.Error("Automatic update check",ex);}});}catch(Exception ex){StartupLog.Error("Deferred update check",ex);}
+    }
     static TextBlock Text(string text,double size=14)=>new(){Text=text,FontSize=size,TextWrapping=TextWrapping.Wrap};
-    static Button Btn(string text,Func<Task> action){var b=new Button{Content=text};b.Click+=async (_,_)=>await action();return b;}
-    static Button Btn(string text,Action action)=>Btn(text,()=>{action();return Task.CompletedTask;});
+    Button Btn(string text,Func<Task> action){var b=new Button{Content=text};b.Click+=async (_,_)=>{try{await action();}catch(Exception ex){StartupLog.Error("Button action",ex);status.Text="操作未完成，请检查日志。";}};return b;}
+    Button Btn(string text,Action action)=>Btn(text,()=>{action();return Task.CompletedTask;});
     Button ActionButton(string text,Func<Task> action)=>Btn(text,()=>Safe(action));
     static StackPanel Row(params UIElement[] elements){var p=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8};foreach(var e in elements)p.Children.Add(e);return p;}
     static StackPanel Col(params UIElement[] elements){var p=new StackPanel{Spacing=10};foreach(var e in elements)p.Children.Add(e);return p;}
@@ -150,7 +158,7 @@ public sealed partial class MainWindow : Window {
         nav.Children.Add(new TextBlock{Text="本地播放",Opacity=.55,FontSize=12,Margin=new Thickness(10,20,0,5)});
         nav.Children.Add(NavButton("打开文件","\uE8E5",OpenLocal));
         nav.Children.Add(NavButton("蓝光原盘","\uE958",OpenDisc));
-        var footerNav=Col(NavButton("设置 / 服务器","\uE713",()=>{ShowSettings();return Task.CompletedTask;},"settings"),NavButton("检查更新","\uE895",()=>CheckUpdate(true)));
+        var footerNav=Col(NavButton("设置 / 服务器","\uE713",async()=>{if(player!=null||pot!=null)await StopPlayback();RenderSettings();},"settings"),NavButton("检查更新","\uE895",()=>CheckUpdate(true)));
         footerNav.Spacing=4;
         var sidebar=new Grid{RowSpacing=10,Padding=new Thickness(10,6,10,12)};
         sidebar.RowDefinitions.Add(new(){Height=new GridLength(1,GridUnitType.Star)});sidebar.RowDefinitions.Add(new(){Height=GridLength.Auto});
@@ -167,9 +175,13 @@ public sealed partial class MainWindow : Window {
         query.KeyDown+=async (_,e)=>{if(e.Key==Windows.System.VirtualKey.Enter)await Safe(Search);};
     }
     Task Search()=>Navigate(new("search",current.Section=="folder"?current.Parent:"",query.Text.Trim(),0,"SortName",false));
+    void CancelViewLoad(){var old=viewLoadCts;viewLoadCts=null;if(old!=null){old.Cancel();old.Dispose();}}
+    bool ActiveView(EmbyApi client,CancellationToken ct)=>!closing&&!ct.IsCancellationRequested&&ReferenceEquals(api,client);
+    CancellationToken BeginViewLoad(){CancelViewLoad();viewLoadCts=new();return viewLoadCts.Token;}
     void SwitchPage(FrameworkElement element) {
         if(player is EmbeddedPlayer n)n.Visible(element==playerPage);
         if(page.Children.Count==1&&ReferenceEquals(page.Children[0],element))return;
+        CancelViewLoad();posterCts?.Cancel();
         page.Children.Clear();Put(page,element);
     }
     Grid? libraryView;
@@ -190,16 +202,26 @@ public sealed partial class MainWindow : Window {
     async Task Navigate(Nav nav,bool push=true) {
         if(api==null){ShowLogin();return;}
         if(player!=null||pot!=null)await StopPlayback();
-        beforePlayback=null;
+        CancelViewLoad();beforePlayback=null;
         if(nav.Section=="home"){await ShowHome(nav,push);return;}
-        var result=await api.Browse(nav.Parent,nav.Section,nav.Search,nav.Start,nav.Sort,nav.Desc);
+        var client=api;
         if(push&&nav!=current)history.Push(current);
-        current=nav;currentItems=result.Items;total=result.Total;MarkNav(nav.Section);
+        current=nav;MarkNav(nav.Section);
+        var placeholder=Col(Text("正在加载媒体库",24),new ProgressRing{IsActive=true,Width=28,Height=28,HorizontalAlignment=HorizontalAlignment.Left},Text("可以切换到其他页面或打开设置。"));
+        SwitchPage(Scroll(placeholder));var ct=BeginViewLoad();
+        _=LoadBrowse(client,nav,ct);
+    }
+    async Task LoadBrowse(EmbyApi client,Nav nav,CancellationToken ct){
+        try{
+        var result=await client.Browse(nav.Parent,nav.Section,nav.Search,nav.Start,nav.Sort,nav.Desc,ct);
+        if(!ActiveView(client,ct))return;
+        currentItems=result.Items;total=result.Total;
         loading=true;try{sort.SelectedIndex=Math.Max(0,Array.IndexOf(sortKeys,nav.Sort));order.SelectedIndex=nav.Desc?1:0;query.Text=nav.Search;}finally{loading=false;}
         heading.Text=nav.Section switch{"views"=>"媒体库","resume"=>"继续观看","latest"=>"最近添加","movies"=>"电影","series"=>"剧集","favorites"=>"收藏","search"=>"搜索："+nav.Search,_=>"浏览"};
         prev.IsEnabled=nav.Start>0;next.IsEnabled=nav.Start+currentItems.Length<total&&currentItems.Length>0;
         pageInfo.Text=total==0?"没有内容":$"{nav.Start+1}–{nav.Start+currentItems.Length} / {total}";
-        posterCts?.Cancel();posterCts?.Dispose();posterCts=new();var ct=posterCts.Token;
+        ShowLibrary();
+        posterCts?.Cancel();posterCts?.Dispose();posterCts=new();var artToken=posterCts.Token;
         gallery.Items.Clear();
         foreach(var item in currentItems){
             var image=new Image{Stretch=Stretch.UniformToFill,Width=156,Height=234};
@@ -207,14 +229,15 @@ public sealed partial class MainWindow : Window {
             var name=new TextBlock{Text=item.Label,TextTrimming=TextTrimming.CharacterEllipsis,MaxLines=2,TextWrapping=TextWrapping.Wrap,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold};
             var meta=Text((item.Data.N("ProductionYear")>0?item.Data.N("ProductionYear")+" · ":"")+item.Type,12);meta.Opacity=.65;
             var card=Col(poster,name,meta);card.Tag=item;card.Width=164;card.Margin=new Thickness(6);gallery.Items.Add(card);
-            _=LoadPoster(api,item,image,ct);
+            _=LoadPoster(client,item,image,artToken);
         }
-        RebuildLibrary();status.Text="已连接 · "+currentItems.Length+" 项";
+        status.Text="已连接 · "+currentItems.Length+" 项";
+        }catch(Exception ex){if(!ActiveView(client,ct))return;StartupLog.Error("Browse "+nav.Section,ex);ShowLoadError(nav,"无法加载媒体库："+ExplainLoadError(ex));}
     }
     async Task LoadPoster(EmbyApi client,MediaItem item,Image image,CancellationToken ct,bool backdrop=false) {
-        try{await posters.WaitAsync(ct);try{var bytes=await client.Poster(item.Id,backdrop);if(backdrop&&bytes.Length==0&&!ct.IsCancellationRequested)bytes=await client.Poster(item.Id);if(ct.IsCancellationRequested||bytes.Length==0)return;
+        try{await posters.WaitAsync(ct);try{var bytes=await client.Poster(item.Id,backdrop,ct);if(backdrop&&bytes.Length==0&&!ct.IsCancellationRequested)bytes=await client.Poster(item.Id,false,ct);if(ct.IsCancellationRequested||bytes.Length==0)return;
             using var stream=new InMemoryRandomAccessStream();using var writer=new DataWriter(stream);writer.WriteBytes(bytes);await writer.StoreAsync();writer.DetachStream();stream.Seek(0);
-            var bitmap=new BitmapImage();await bitmap.SetSourceAsync(stream);if(!ct.IsCancellationRequested)image.Source=bitmap;
+            var bitmap=new BitmapImage{DecodePixelWidth=backdrop?1280:320};await bitmap.SetSourceAsync(stream);if(!ct.IsCancellationRequested)image.Source=bitmap;
         }finally{posters.Release();}}catch{}
     }
     void ShowLogin(){
@@ -295,7 +318,7 @@ public sealed partial class MainWindow : Window {
         try{await a.Restore(settings.Accounts[i]);await UseAccount(a,i);}catch{if(api!=a)a.Dispose();throw;}
     }
     async Task UseAccount(EmbyApi client,int index){
-        await StopPlayback();posterCts?.Cancel();api?.Dispose();api=client;settings.LastAccount=index;Save();history.Clear();
+        await StopPlayback();CancelViewLoad();posterCts?.Cancel();api?.Dispose();api=client;settings.LastAccount=index;Save();history.Clear();
         await Navigate(new("home","","",0,"SortName",false),false);
     }
     async Task<string?> PickFile(params string[] types) {

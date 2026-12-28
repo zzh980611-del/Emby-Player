@@ -40,3 +40,6 @@ Native startup diagnostics now include an independent x64 DLL/API/handle probe, 
 
 ### Native dependency fix (Win32 126)
 The x64 workflow now obtains mpv from MSYS2 UCRT64 using the package manager to resolve matching native dependencies, then recursively inspects PE imports for both libmpv and mpv.exe and copies/verifies the DLL closure. Package versions, hashes, imported modules and license files are recorded. Packages are resolved at build time (not yet pinned to an immutable dependency lock). A native API probe and embedded video test remain mandatory before either installer or portable archive is created. Release remains a draft pending runtime and license validation.
+
+## v0.4.2 home responsiveness
+Home and library requests release the action gate immediately, use cancellable page-scoped operations, show progress and per-section errors, and limit list payloads/artwork. The Windows smoke now also uses an injected local HTTP fixture to exercise slow home requests, settings navigation, cancellation, partial API failure, successful home and library rendering. Real Emby server and crash logs remain necessary to diagnose any machine-specific failure.
