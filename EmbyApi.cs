@@ -21,7 +21,7 @@ internal record StreamChoice(string Id,string Name,JsonElement Data) { public ov
 internal record Playback(string Url,string ItemId,string SourceId,string SessionId,string Method,long Resume,JsonElement Source);
 internal record Quality(string Name,int Mbps,int Width) {
     public override string ToString()=>Name;
-    public static Quality[] All={new("原始画质",0,0),new("4K · 80 Mbps",80,3840),new("4K · 40 Mbps",40,3840),new("4K · 20 Mbps",20,3840),new("1080p · 20 Mbps",20,1920),new("1080p · 8 Mbps",8,1920),new("720p · 4 Mbps",4,1280),new("480p · 1.5 Mbps",2,854)};
+    public static Quality[] All={new("原始画质",0,0),new("4K · 80 Mbps",80,3840),new("4K · 40 Mbps",40,3840),new("4K · 20 Mbps",20,3840),new("1080p · 20 Mbps",20,1920),new("1080p · 8 Mbps",8,1920),new("720p · 4 Mbps",4,1280),new("480p · 2 Mbps",2,854)};
 }
 internal sealed class EmbyApi : IDisposable {
     readonly HttpClient http=new(new HttpClientHandler { AllowAutoRedirect=false }) { Timeout=TimeSpan.FromSeconds(30) };
@@ -94,5 +94,15 @@ internal sealed class EmbyApi : IDisposable {
     }
     public async Task Report(string suffix,Playback p,double seconds,bool paused) {await Send(HttpMethod.Post,"/Sessions/Playing"+suffix,new{p.ItemId,MediaSourceId=p.SourceId,PlaySessionId=p.SessionId,PlayMethod=p.Method,PositionTicks=(long)(Math.Max(0,seconds)*TimeSpan.TicksPerSecond),IsPaused=paused,CanSeek=true});}
     public string SubtitleUrl(Playback p,JsonElement track) {var u=track.S("DeliveryUrl");if(u!="")return Resolve(u);return Resolve("/Videos/"+E(p.ItemId)+"/"+E(p.SourceId)+"/Subtitles/"+track.N("Index")+"/Stream."+E(track.S("Codec")));}
+    public async Task StopEncoding(Playback p) {if(p.Method=="Transcode")await Send(HttpMethod.Delete,"/Videos/ActiveEncodings?DeviceId="+E(DeviceId)+"&PlaySessionId="+E(p.SessionId));}
+    public async Task Download(MediaItem item,StreamChoice source,string path,IProgress<long> progress) {
+        var url=Resolve((item.Data.S("MediaType")=="Audio"?"/Audio/":"/Videos/")+E(item.Id)+"/stream?Static=true&MediaSourceId="+E(source.Id));
+        using var request=new HttpRequestMessage(HttpMethod.Get,url);request.Headers.TryAddWithoutValidation("X-Emby-Token",Token);
+        using var response=await http.SendAsync(request,HttpCompletionOption.ResponseHeadersRead);if(!response.IsSuccessStatusCode)throw new InvalidOperationException("下载 HTTP "+(int)response.StatusCode);
+        using var timeout=new CancellationTokenSource(TimeSpan.FromHours(8));await using var input=await response.Content.ReadAsStreamAsync(timeout.Token);
+        await using var output=new FileStream(path,FileMode.Create,FileAccess.Write,FileShare.None,131072,true);
+        var buffer=new byte[131072];long written=0;int n;
+        while((n=await input.ReadAsync(buffer.AsMemory(),timeout.Token))>0){await output.WriteAsync(buffer.AsMemory(0,n),timeout.Token);written+=n;progress.Report(written);}
+    }
     public void Dispose()=>http.Dispose();
 }

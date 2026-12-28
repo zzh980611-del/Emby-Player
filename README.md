@@ -1,5 +1,24 @@
-# Emby Player
+# Emby Player · v0.3.0 development
 
-Windows x64 / WinUI 3 客户端。项目开发中，当前提交为未经 Windows 编译验证的源码。实际原生杜比视界、蓝光菜单及 PotPlayer 进度同步不能保证。不会提交服务器凭据或个人配置。
+Windows 10/11 x64 native WinUI 3 client. This is source code, not a verified release or installer. No GitHub Actions workflow is included at the user's request.
 
-本仓库暂不配置自动构建。
+## Implemented in source (Windows build and runtime validation pending)
+- Emby authentication, saved multi-server accounts and DPAPI encrypted tokens; no passwords saved.
+- Poster browsing, movie/series folders, search, favorites, recent and resume sections, pagination, sort, details, playback versions, original and bitrate-limited playback requests.
+- Embedded libmpv HWND, independent mpv using named pipe IPC, optional installed PotPlayer.
+- Play/pause, seek, volume, fullscreen, speed, chapter selection, aspect ratio, screenshot, track selection, dual subtitles, local and server external subtitles, subtitle font/color/position/outline and audio/subtitle delays.
+- Playback start/progress/stop check-ins for libmpv and external mpv; auto-next within the currently loaded episode list.
+- Local unencrypted ISO/BDMV through a libbluray-enabled mpv build, title number selection; original file download to a chosen local path.
+- HDR render configuration, SDR conversion, hardware decode, WASAPI bitstream settings and diagnostic properties.
+- Light/dark/system themes; manual Inno Setup installer definition.
+
+## Dependencies and verification
+- Windows App SDK 1.6 and .NET 8 x64; pin/verify package versions before packaging.
+- Provide a compatible x64 mpv executable and libmpv DLL (and all runtime dependencies) from a trusted build with FFmpeg, libass, libbluray and gpu-next enabled. Review redistribution license/source requirements before releasing.
+- Windows compile, app startup, DPI / HWND layout, real Emby server tests, subtitles and HDR/HDMI passthrough hardware tests are still required.
+- Blu-ray menus, AACS/BD+ encrypted discs, network ISO/BDMV browsing and complete seamless branching are not claimed. The current UI opens an unencrypted local/mapped disc. Playlist number entry is not full playlist enumeration.
+- True Dolby Vision output, FEL reconstruction, HDR10+ dynamic metadata passthrough, Dolby MAT/AC-4 and Atmos output are not verified. Source tags and renderer stats are not proof of actual display/receiver output.
+- PotPlayer is not redistributed; its remote URL contains the access token (explicit warning). Its resume/progress/track control is not synchronized. External mpv IPC is intended for the current local session only.
+- Bitrate and resolution requests depend on server-supported transcoding; original mode fails rather than silently transcoding. No automatic network-adaptive bitrate selection yet.
+- No provider-backed subtitle search, background download manager, server-side intro/outro markers, cross-season queue, or actual output-device capability detection yet.
+- This public repo contains no server credentials. Use HTTPS when possible. Only connect to a trusted server, since playback engines may follow media redirects.
