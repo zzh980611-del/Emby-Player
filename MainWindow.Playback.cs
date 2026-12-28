@@ -29,13 +29,13 @@ public sealed partial class MainWindow {
     void EnsurePlayerUi(){
         if(playerUiReady)return;
         StartupLog.Write("Creating playback controls");
-        playerPage=new Grid();
+        playerPage=new Grid{RequestedTheme=ElementTheme.Dark,Background=Brush(12,12,13),CornerRadius=new CornerRadius(12)};
         videoHost=new Border(){Background=new SolidColorBrush(Colors.Black)};
         playingTitle=new TextBlock(){FontSize=20,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold};
         clock=new TextBlock(){Text="00:00 / 00:00",VerticalAlignment=VerticalAlignment.Center};
         statistics=new TextBlock(){TextWrapping=TextWrapping.Wrap,FontSize=12};
         progress=new Slider(){Minimum=0,Maximum=1,StepFrequency=.2,IsEnabled=false};
-        pauseButton=new Button(){Content="暂停 / 继续"};
+        pauseButton=new Button(){Content=new FontIcon{Glyph="\uE769",FontSize=19},CornerRadius=new CornerRadius(18),Width=44,Height=38};
         audioTracks=new ComboBox{MinWidth=170};subTracks=new ComboBox{MinWidth=170};secondaryTracks=new ComboBox{MinWidth=170};
         chapterBox=new ComboBox(){MinWidth=170};
         qualityBox=new ComboBox(){ItemsSource=Quality.All,MinWidth=150};
@@ -62,10 +62,10 @@ public sealed partial class MainWindow {
         playerPage.RowSpacing=8;
         playerPage.RowDefinitions.Add(new(){Height=GridLength.Auto});playerPage.RowDefinitions.Add(new(){Height=new GridLength(1,GridUnitType.Star)});playerPage.RowDefinitions.Add(new(){Height=GridLength.Auto});
         playerPage.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});playerPage.ColumnDefinitions.Add(new(){Width=new GridLength(262)});
-        var title=Row(ActionButton("退出播放",async()=>{await StopPlayback();RebuildLibrary();}),playingTitle);
+        var title=Row(ActionButton("‹ 返回",async()=>{await StopPlayback();RebuildLibrary();}),playingTitle);title.Margin=new Thickness(12,6,12,0);
         Grid.SetColumnSpan(title,2);Put(playerPage,title);
         Put(playerPage,videoHost,1);videoHost.SizeChanged+=(_,_)=>ResizeVideo();videoHost.LayoutUpdated+=(_,_)=>ResizeVideo();
-        var controls=new Grid{RowSpacing=6};controls.RowDefinitions.Add(new(){Height=GridLength.Auto});controls.RowDefinitions.Add(new(){Height=GridLength.Auto});
+        var controls=new Grid{RowSpacing=6,Padding=new Thickness(14,6,14,12),Background=Brush(23,23,25),CornerRadius=new CornerRadius(12)};controls.RowDefinitions.Add(new(){Height=GridLength.Auto});controls.RowDefinitions.Add(new(){Height=GridLength.Auto});
         Put(controls,progress);
         var bar=Row(pauseButton,ActionButton("−10秒",()=>Command("seek","-10","relative")),ActionButton("+10秒",()=>Command("seek","10","relative")),clock,volume,Btn("音轨 / 字幕 / 设置",TogglePlaybackPanel),full,pip);
         var barScroll=new ScrollViewer{Content=bar,HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,VerticalScrollBarVisibility=ScrollBarVisibility.Disabled};Put(controls,barScroll,1);Put(playerPage,controls,2);
@@ -112,7 +112,7 @@ public sealed partial class MainWindow {
         if(compact)ToggleCompact();
         fullscreen=!fullscreen;
         AppWindow.SetPresenter(fullscreen?AppWindowPresenterKind.FullScreen:AppWindowPresenterKind.Overlapped);
-        frame.ColumnDefinitions[0].Width=new GridLength(fullscreen?0:190);
+        frame.ColumnDefinitions[0].Width=new GridLength(fullscreen?0:208);
         playerPage.ColumnDefinitions[1].Width=new GridLength(fullscreen||!playPanelOpen?0:300);
         foreach(var c in frame.Children)if(c is FrameworkElement fe && Grid.GetColumn(fe)==0)c.Visibility=fullscreen?Visibility.Collapsed:Visibility.Visible;
         foreach(var c in playerPage.Children)if(c is FrameworkElement fe && Grid.GetColumn(fe)==1)c.Visibility=fullscreen||!playPanelOpen?Visibility.Collapsed:Visibility.Visible;
@@ -124,7 +124,7 @@ public sealed partial class MainWindow {
         compact=!compact;
         try{AppWindow.SetPresenter(compact?AppWindowPresenterKind.CompactOverlay:AppWindowPresenterKind.Overlapped);}
         catch{compact=false;status.Text="当前 Windows 不支持小窗模式";}
-        frame.ColumnDefinitions[0].Width=new GridLength(compact?0:190);
+        frame.ColumnDefinitions[0].Width=new GridLength(compact?0:208);
         playerPage.ColumnDefinitions[1].Width=new GridLength(compact||!playPanelOpen?0:300);
         foreach(var c in frame.Children)if(c is FrameworkElement fe && Grid.GetColumn(fe)==0)c.Visibility=compact?Visibility.Collapsed:Visibility.Visible;
         foreach(var c in playerPage.Children)if(c is FrameworkElement fe && Grid.GetColumn(fe)==1)c.Visibility=compact||!playPanelOpen?Visibility.Collapsed:Visibility.Visible;
@@ -305,6 +305,7 @@ public sealed partial class MainWindow {
                 return;
             }
             if(raw!="")position=PlayerOptions.Number(raw);
+            if(pauseButton.Content is FontIcon pauseIcon)pauseIcon.Glyph=PlayerOptions.Yes(await p.Get("pause"))?"\uE768":"\uE769";
             duration=PlayerOptions.Number(await p.Get("duration"));
             if(!started){
                 started=true;

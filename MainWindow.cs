@@ -136,14 +136,14 @@ public sealed partial class MainWindow : Window {
     void Save(){try{settings.Save();}catch{status.Text="无法保存本地设置";}}
     void ApplyTheme(){root.RequestedTheme=settings.Theme switch{1=>ElementTheme.Light,2=>ElementTheme.Dark,_=>ElementTheme.Default};RefreshShellColors();}
     void BuildLibrary() {
-        frame.ColumnDefinitions.Add(new(){Width=new GridLength(190)});
+        frame.ColumnDefinitions.Add(new(){Width=new GridLength(208)});
         frame.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});
         var nav=Col();
         nav.Spacing=4;
-        var brand=Row(new FontIcon{Glyph="\uE714",FontSize=22},new TextBlock{Text="Emby Player",FontSize=20,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center});
-        brand.Margin=new Thickness(8,12,0,18);nav.Children.Add(brand);
-        query.PlaceholderText="搜索";query.MinWidth=0;query.Margin=new Thickness(4,0,4,8);query.HorizontalAlignment=HorizontalAlignment.Stretch;
-        nav.Children.Add(query);nav.Children.Add(NavButton("搜索","\uE721",Search,"search"));
+        var brand=Row(new TextBlock{Text="Emby Player",FontSize=16,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center});
+        brand.Margin=new Thickness(8,8,0,8);nav.Children.Add(brand);
+        query.PlaceholderText="搜索";query.CornerRadius=new CornerRadius(12);query.MinWidth=0;query.Margin=new Thickness(4,0,4,8);query.HorizontalAlignment=HorizontalAlignment.Stretch;
+        nav.Children.Add(query);
         foreach(var (title,section,glyph) in new[]{("首页","home","\uE80F"),("媒体库","views","\uE8B7"),("继续观看","resume","\uE768"),("最近添加","latest","\uE823"),("电影","movies","\uE8B2"),("剧集","series","\uE7F4"),("收藏","favorites","\uE734")}){
             nav.Children.Add(NavButton(title,glyph,()=>Navigate(new(section,"","",0,section=="latest"?"DateCreated":"SortName",section=="latest")),section));
         }
@@ -232,7 +232,7 @@ public sealed partial class MainWindow : Window {
             }catch{if(api!=client)client.Dispose();throw;}
         });
         var panel=Col(Text("欢迎使用 Emby Player",30),Text("连接你的 Emby 服务器，开始浏览媒体库。"),server,username,password,login,Btn("更多设置 / 已保存账户",ShowSettings));
-        panel.MaxWidth=520;panel.HorizontalAlignment=HorizontalAlignment.Stretch;panel.Margin=new Thickness(24);
+        panel.MaxWidth=520;panel.HorizontalAlignment=HorizontalAlignment.Stretch;panel.Margin=new Thickness(40,32,40,32);
         SwitchPage(Scroll(panel));
         status.Text="请输入服务器地址及登录信息";
     }
@@ -286,7 +286,7 @@ public sealed partial class MainWindow : Window {
                 settings.SubLanguages=slang.Text;settings.AudioLanguages=alang.Text;settings.OverrideAss=ass.IsChecked==true;settings.Hardware=hardware.IsChecked==true;settings.Passthrough=spdif.IsChecked==true;settings.Exclusive=exclusive.IsChecked==true;settings.Sdr=sdr.IsChecked==true;settings.AutoNext=autoNext.IsChecked==true;settings.CacheMiB=(int)Bound(cache.Value,256,64,4096);Save();status.Text="设置已保存，下次播放生效。";
             }),
             Text("PotPlayer 必须自行安装；其远程播放使用带令牌的媒体链接，无法可靠读取进度。仅在可信服务器和本机上使用。",12));
-        form.MaxWidth=760;form.HorizontalAlignment=HorizontalAlignment.Stretch;form.Margin=new Thickness(12,8,12,24);SwitchPage(Scroll(form));
+        var grouped=GroupSettings(form);grouped.MaxWidth=760;grouped.HorizontalAlignment=HorizontalAlignment.Stretch;grouped.Margin=new Thickness(24,12,24,32);SwitchPage(Scroll(grouped));
     }
     static double Bound(double v,double fallback,double min,double max)=>Math.Clamp(double.IsFinite(v)?v:fallback,min,max);
     async Task ConnectStored(int i) {

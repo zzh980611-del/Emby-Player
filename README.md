@@ -33,3 +33,5 @@ UI is independently implemented with Mambo (https://github.com/Aaleo73/Mambo, GP
 
 ## v0.4.1
 x64-only release (x86 paused). The embedded player now uses a dedicated .NET worker hosting libmpv directly and a private current-user named pipe verified against the worker PID. The mpv executable remains available as a separate external engine. CI requires decoded local video, pause and seek before packaging. This is an independently implemented Mambo-inspired interface, not a port of its UI or D3D11 composition engine.
+
+UI refinement uses a 208-DIP sidebar, neutral selection indicator, larger hero artwork, rounded poster/landscape cards, grouped settings and a dark playback control surface. Native caption bar and separate HWND video surface remain for compatibility; visual parity with Mambo is not verified.
