@@ -69,18 +69,19 @@ public sealed partial class MainWindow {
         var moviesHost=new StackPanel{Spacing=8};
         var content=Col(Text("首页",28),featuredHost,resumeHost,latestHost,moviesHost);
         SwitchPage(new ScrollViewer{Content=content,VerticalScrollBarVisibility=ScrollBarVisibility.Hidden,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled});
-        var ct=BeginViewLoad();status.Text="正在加载首页，可以切换页面";
+        var ct=BeginViewLoad();status.Text="";
+        featuredHost.Children.Add(HeroPlaceholder());
         homeLoadTask=LoadHome(client,featuredHost,resumeHost,latestHost,moviesHost,ct);
         return Task.CompletedTask;
     }
     async Task LoadHome(EmbyApi client,StackPanel featuredHost,StackPanel resumeHost,StackPanel latestHost,StackPanel moviesHost,CancellationToken ct){
         int failed=0;
         async Task Section(string label,string section,StackPanel host,Action<MediaItem[]> render){
-            host.Children.Add(Text("正在加载"+label+"…",14));
+            host.Children.Add(RailPlaceholder(label,section=="resume"));
             try{
                 using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);deadline.CancelAfter(TimeSpan.FromSeconds(12));
                 StartupLog.Write("Home request started: "+section);
-                var result=await client.Browse("",section,"",0,section=="resume"?"DatePlayed":"DateCreated",true,deadline.Token,18);
+                var result=await BrowseCached(client,new Nav(section,"","",0,section=="resume"?"DatePlayed":"DateCreated",true),deadline.Token,18);
                 StartupLog.Write("Home request completed: "+section+" ("+result.Items.Length+" items)");
                 if(!ActiveView(client,ct))return;
                 host.Children.Clear();
@@ -88,12 +89,13 @@ public sealed partial class MainWindow {
             }catch(Exception ex){
                 if(!ActiveView(client,ct))return;
                 failed++;StartupLog.Error("Home section "+section,ex);
+                if(section=="latest")featuredHost.Children.Clear();
                 host.Children.Clear();host.Children.Add(Text(label+" · "+ExplainLoadError(ex),13));
             }
         }
         try{
             var latest=Section("最近添加","latest",latestHost,items=>{
-                currentItems=items;
+                currentItems=items;featuredHost.Children.Clear();
                 var featured=items.Where(x=>x.Playable).Take(5).ToArray();
                 if(featured.Length>0){
                     int index=0;
@@ -105,15 +107,16 @@ public sealed partial class MainWindow {
                         featuredHost.Children.Add(MakeHero(item,Row(action,dots),ct));
                     }
                     Render();
-                }else featuredHost.Children.Add(Text("暂无推荐影片",22));
+                }
                 if(items.Length>0)latestHost.Children.Add(MakeRail("最近添加",items,false,()=>Navigate(new("latest","","",0,"DateCreated",true)),ct));
-                else latestHost.Children.Add(Text("最近添加 · 暂无内容",13));
+
             });
-            var resume=Section("继续观看","resume",resumeHost,items=>{if(items.Length>0)resumeHost.Children.Add(MakeRail("继续观看",items.Take(15),true,()=>Navigate(new("resume","","",0,"DatePlayed",true)),ct));else resumeHost.Children.Add(Text("继续观看 · 暂无内容",13));});
-            var movies=Section("电影","movies",moviesHost,items=>{if(items.Length>0)moviesHost.Children.Add(MakeRail("电影",items,false,()=>Navigate(new("movies","","",0,"SortName",false)),ct));else moviesHost.Children.Add(Text("电影 · 暂无内容",13));});
+            var resume=Section("继续观看","resume",resumeHost,items=>{if(items.Length>0)resumeHost.Children.Add(MakeRail("继续观看",items.Take(15),true,()=>Navigate(new("resume","","",0,"DatePlayed",true)),ct));});
+            var movies=Section("电影","movies",moviesHost,items=>{if(items.Length>0)moviesHost.Children.Add(MakeRail("电影",items,false,()=>Navigate(new("movies","","",0,"SortName",false)),ct));});
             await Task.WhenAll(latest,resume,movies);
             if(!ActiveView(client,ct))return;
-            if(failed>0){featuredHost.Children.Add(Row(Text("部分内容未能加载"),ActionButton("重试首页",()=>Navigate(current,false))));}
+            if(failed>0){featuredHost.Children.Add(Row(Text("部分内容未能加载"),ActionButton("重试首页",()=>{ClearBrowseCache();return Navigate(current,false);})));}
+            else if(featuredHost.Children.Count==0&&resumeHost.Children.Count==0&&latestHost.Children.Count==0&&moviesHost.Children.Count==0)featuredHost.Children.Add(Text("暂无影片",20));
             status.Text=failed==0?"首页加载完成":"首页部分加载失败，可重试或切换媒体库";
             StartupLog.Write("Home completed; failed sections="+failed);
         }catch(Exception ex){if(ActiveView(client,ct)){StartupLog.Error("Home render",ex);ShowLoadError(current,ExplainLoadError(ex));}}
@@ -141,7 +144,7 @@ public sealed partial class MainWindow {
         foreach(var item in items){
             double w=landscape?250:152,h=landscape?140:228;
             var image=new Image{Width=w,Height=h,Stretch=Stretch.UniformToFill};
-            var art=new Border{Width=w,Height=h,Child=image,Background=Brush(45,45,47),CornerRadius=new CornerRadius(landscape?10:14)};
+            var art=new Border{Width=w,Height=h,Child=image,Background=Dark?Brush(255,255,255,16):Brush(0,0,0,15),CornerRadius=new CornerRadius(landscape?10:14)};
             var name=Text(item.Label,13);name.MaxLines=2;name.TextTrimming=TextTrimming.CharacterEllipsis;
             var stack=Col(art,name);stack.Width=w;stack.Spacing=5;
             if(landscape&&item.Resume>0){var length=item.Data.N("RunTimeTicks");if(length>0)stack.Children.Add(new ProgressBar{Minimum=0,Maximum=100,Value=Math.Clamp(item.Resume*100.0/length,0,100),Height=3});}

@@ -239,35 +239,34 @@ public sealed partial class MainWindow : Window {
         libraryView=g;
         SwitchPage(g);
     }
-    void RebuildLibrary(){if(beforePlayback!=null){var view=beforePlayback;beforePlayback=null;SwitchPage(view);}else if(current.Section=="home"&&api==null)ShowLogin();else ShowLibrary();}
+    void RebuildLibrary(){ClearBrowseCache();if(beforePlayback!=null){var view=beforePlayback;beforePlayback=null;SwitchPage(view);}else if(current.Section=="home"&&api==null)ShowLogin();else ShowLibrary();}
     async Task GoBack(){if(history.Count>0)await Navigate(history.Pop(),false);else await Navigate(new("home","","",0,"SortName",false),false);}
     async Task Navigate(Nav nav,bool push=true) {
         if(api==null){ShowLogin();return;}
-        if(player!=null||pot!=null)await StopPlayback();
+        if(player!=null||pot!=null){await StopPlayback();ClearBrowseCache();}
         CancelViewLoad();beforePlayback=null;
         if(nav.Section=="home"){await ShowHome(nav,push);return;}
         var client=api;
         if(push&&nav!=current)history.Push(current);
         current=nav;MarkNav(nav.Section);
-        var placeholder=Col(Text("正在加载媒体库",24),Text("可以切换到其他页面或打开设置。"));
-        SwitchPage(Scroll(placeholder));var ct=BeginViewLoad();
+        PrepareBrowse(nav);var ct=BeginViewLoad();
         _=LoadBrowse(client,nav,ct);
     }
     async Task LoadBrowse(EmbyApi client,Nav nav,CancellationToken ct){
         try{
-        var result=await client.Browse(nav.Parent,nav.Section,nav.Search,nav.Start,nav.Sort,nav.Desc,ct);
+        var result=await BrowseCached(client,nav,ct);
         if(!ActiveView(client,ct))return;
         currentItems=result.Items;total=result.Total;
         loading=true;try{sort.SelectedIndex=Math.Max(0,Array.IndexOf(sortKeys,nav.Sort));order.SelectedIndex=nav.Desc?1:0;query.Text=nav.Search;}finally{loading=false;}
-        heading.Text=nav.Section switch{"views"=>"媒体库","resume"=>"继续观看","latest"=>"最近添加","movies"=>"电影","series"=>"剧集","favorites"=>"收藏","search"=>"搜索："+nav.Search,_=>"浏览"};
+        if(nav.Section!="folder")heading.Text=SectionTitle(nav);
         prev.IsEnabled=nav.Start>0;next.IsEnabled=nav.Start+currentItems.Length<total&&currentItems.Length>0;
         pageInfo.Text=total==0?"没有内容":$"{nav.Start+1}–{nav.Start+currentItems.Length} / {total}";
         ShowLibrary();
         posterCts?.Cancel();posterCts?.Dispose();posterCts=new();var artToken=posterCts.Token;
-        gallery.Items.Clear();
+        gallery.Items.Clear();gallery.IsItemClickEnabled=true;
         foreach(var item in currentItems){
             var image=new Image{Stretch=Stretch.UniformToFill,Width=156,Height=234};
-            var poster=new Border{CornerRadius=new CornerRadius(7),Background=new SolidColorBrush(ColorHelper.FromArgb(255,36,36,36)),Child=image,Width=156,Height=234};
+            var poster=new Border{CornerRadius=new CornerRadius(12),Background=Dark?Brush(255,255,255,16):Brush(0,0,0,15),Child=image,Width=156,Height=234};
             var name=new TextBlock{Text=item.Label,TextTrimming=TextTrimming.CharacterEllipsis,MaxLines=2,TextWrapping=TextWrapping.Wrap,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold};
             var meta=Text((item.Data.N("ProductionYear")>0?item.Data.N("ProductionYear")+" · ":"")+item.Type,12);meta.Opacity=.65;
             var card=Col(poster,name,meta);card.Tag=item;card.Width=164;card.Margin=new Thickness(6);gallery.Items.Add(card);
@@ -277,9 +276,9 @@ public sealed partial class MainWindow : Window {
         }catch(Exception ex){if(!ActiveView(client,ct))return;StartupLog.Error("Browse "+nav.Section,ex);ShowLoadError(nav,"无法加载媒体库："+ExplainLoadError(ex));}
     }
     async Task LoadPoster(EmbyApi client,MediaItem item,Image image,CancellationToken ct,bool backdrop=false) {
-        try{await posters.WaitAsync(ct);try{var bytes=await client.Poster(item.Id,backdrop,ct);if(backdrop&&bytes.Length==0&&!ct.IsCancellationRequested)bytes=await client.Poster(item.Id,false,ct);if(ct.IsCancellationRequested||bytes.Length==0)return;
+        try{if(ct.IsCancellationRequested||!ReferenceEquals(api,client))return;if(UseCachedArtwork(client,item.Id,backdrop,image))return;await posters.WaitAsync(ct);try{if(ct.IsCancellationRequested||!ReferenceEquals(api,client))return;if(UseCachedArtwork(client,item.Id,backdrop,image))return;var bytes=await client.Poster(item.Id,backdrop,ct);if(backdrop&&bytes.Length==0&&!ct.IsCancellationRequested)bytes=await client.Poster(item.Id,false,ct);if(ct.IsCancellationRequested||bytes.Length==0)return;
             using var stream=new InMemoryRandomAccessStream();using var writer=new DataWriter(stream);writer.WriteBytes(bytes);await writer.StoreAsync();writer.DetachStream();stream.Seek(0);
-            var bitmap=new BitmapImage{DecodePixelWidth=backdrop?1280:320};await bitmap.SetSourceAsync(stream);if(!ct.IsCancellationRequested)image.Source=bitmap;
+            var bitmap=new BitmapImage{DecodePixelWidth=backdrop?1280:320};await bitmap.SetSourceAsync(stream);if(!ct.IsCancellationRequested&&ReferenceEquals(api,client)){image.Source=bitmap;RememberArtwork(client,item.Id,backdrop,bitmap);}
         }finally{posters.Release();}}catch{}
     }
     void ShowLogin(){
@@ -341,7 +340,7 @@ public sealed partial class MainWindow : Window {
         StartupLog.Write("Settings controls ready");
         var grouped=GroupSettings(Text("设置",32),Text("服务器与账户",20),accountList,
             Row(ActionButton("连接已保存账户",async()=>{await ConnectStored(accountList.SelectedIndex);}),ActionButton("移除此账户",async()=>{
-                int i=accountList.SelectedIndex;if(i<0)return;if(i==settings.LastAccount){await StopPlayback();api?.Dispose();api=null;settings.LastAccount=-1;}else if(i<settings.LastAccount)settings.LastAccount--;settings.Accounts.RemoveAt(i);Save();RenderSettings();})),
+                int i=accountList.SelectedIndex;if(i<0)return;if(i==settings.LastAccount){await StopPlayback();api?.Dispose();api=null;ResetViewCache();settings.LastAccount=-1;}else if(i<settings.LastAccount)settings.LastAccount--;settings.Accounts.RemoveAt(i);Save();RenderSettings();})),
             server,username,password,ActionButton("登录 / 添加服务器",async()=>{var a=new EmbyApi(server.Text,settings.DeviceId);try{var account=await a.Login(username.Text,password.Password);password.Password="";int i=settings.Accounts.FindIndex(x=>x.Server==account.Server&&x.UserId==account.UserId);if(i<0){i=settings.Accounts.Count;settings.Accounts.Add(account);}else settings.Accounts[i]=account;await UseAccount(a,i);}catch{if(api!=a)a.Dispose();throw;}}),
             Text("日志与诊断",20),logMode,logDir,Row(ActionButton("选择目录",async()=>{var dir=await PickFolder();if(dir!=null){logDir.Text=dir;logMode.SelectedIndex=2;}}),Btn("保存日志位置",()=>{settings.LogMode=logMode.SelectedIndex;settings.LogDirectory=logDir.Text.Trim();Save();StartupLog.Configure(settings);logLocation.Text=StartupLog.PathName;StartupLog.Write("Log destination changed");status.Text="实际日志位置："+StartupLog.PathName;}),Btn("打开日志目录",()=>{try{var dir=Path.GetDirectoryName(StartupLog.PathName)!;Directory.CreateDirectory(dir);Process.Start(new ProcessStartInfo(dir){UseShellExecute=true});}catch(Exception ex){StartupLog.Error("Open logs",ex);}})),logLocation,
             Text("外观与播放",20),updates,theme,mode,mpvPath,ActionButton("浏览 mpv.exe",async()=>{var p=await PickFile(".exe");if(p!=null)mpvPath.Text=p;}),
@@ -364,7 +363,7 @@ public sealed partial class MainWindow : Window {
         try{await a.Restore(settings.Accounts[i]);await UseAccount(a,i);}catch{if(api!=a)a.Dispose();throw;}
     }
     async Task UseAccount(EmbyApi client,int index){
-        await StopPlayback();CancelViewLoad();posterCts?.Cancel();api?.Dispose();api=client;settings.LastAccount=index;Save();history.Clear();
+        await StopPlayback();CancelViewLoad();posterCts?.Cancel();ResetViewCache();api?.Dispose();api=client;settings.LastAccount=index;Save();history.Clear();
         await Navigate(new("home","","",0,"SortName",false),false);
     }
     async Task<string?> PickFile(params string[] types) {
@@ -376,7 +375,7 @@ public sealed partial class MainWindow : Window {
         if(api==null)return;
         if(!selected.Playable){await Navigate(new("folder",selected.Id,"",0,selected.Type=="Season"?"IndexNumber":"SortName",false));heading.Text=selected.Name;return;}
         var client=api;
-        SwitchPage(Scroll(Col(Text(selected.Label,28),Text("正在加载影片信息，可切换页面。"))));
+        SwitchPage(Scroll(Col(ActionButton("‹ 返回",()=>Navigate(current,false)),Text(selected.Label,28),HeroPlaceholder())));status.Text="";
         var ct=BeginViewLoad();
         _=LoadDetail(client,selected,ct);
     }
@@ -393,8 +392,8 @@ public sealed partial class MainWindow : Window {
         var play=ActionButton(item.Resume>0?"▶ 继续播放":"▶ 播放",async()=>{if(version.SelectedItem is StreamChoice v&&q.SelectedItem is Quality quality){playQueue=currentItems.Where(x=>x.Playable).ToArray();await StartRemote(item,v,choices,quality,mode.SelectedIndex,item.Resume/(double)TimeSpan.TicksPerSecond);}});
         play.CornerRadius=new CornerRadius(24);play.Padding=new Thickness(24,12,24,12);play.Background=Brush(245,245,245);play.Foreground=Brush(18,18,18);play.IsEnabled=choices.Length>0;
         var restart=ActionButton("从头播放",async()=>{if(version.SelectedItem is StreamChoice v&&q.SelectedItem is Quality quality){playQueue=currentItems.Where(x=>x.Playable).ToArray();await StartRemote(item,v,choices,quality,mode.SelectedIndex,0);}});restart.IsEnabled=choices.Length>0;
-        var fav=ActionButton(item.Favorite?"取消收藏":"收藏",async()=>{await api.Favorite(item);status.Text="收藏已更新";});
-        var played=ActionButton(item.Data.P("UserData").B("Played")?"标记未观看":"标记已观看",async()=>{await api.Played(item);status.Text="观看状态已更新";});
+        var fav=ActionButton(item.Favorite?"取消收藏":"收藏",async()=>{await api.Favorite(item);ClearBrowseCache();status.Text="收藏已更新";});
+        var played=ActionButton(item.Data.P("UserData").B("Played")?"标记未观看":"标记已观看",async()=>{await api.Played(item);ClearBrowseCache();status.Text="观看状态已更新";});
         var download=ActionButton("下载原始文件",async()=>{if(version.SelectedItem is StreamChoice v)await Download(item,v);});download.IsEnabled=choices.Length>0;
         var hero=MakeHero(item,Row(play,restart,fav));
         var more=Col(Text("播放选项",22),Row(version,q,mode),Text("媒体信息",20),info,Row(played,download));

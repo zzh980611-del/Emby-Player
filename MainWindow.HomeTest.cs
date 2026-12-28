@@ -64,12 +64,24 @@ public sealed partial class MainWindow {
             await Safe(()=>Navigate(home,false));
             await homeLoadTask.WaitAsync(TimeSpan.FromSeconds(8));
             if(status.Text!="首页加载完成"||page.Children.Count!=1||page.Children[0] is not ScrollViewer scroll||scroll.Content is not StackPanel panel||panel.Children.Count<4)throw new InvalidOperationException("Home not rendered");
+            int homeRequests=fixture.Requests;
+            await Safe(()=>Navigate(home,false));
+            await homeLoadTask.WaitAsync(TimeSpan.FromSeconds(8));
+            if(fixture.Requests!=homeRequests||status.Text!="首页加载完成")throw new InvalidOperationException("Recent home cache not reused");
+            StartupLog.Write("Home smoke: cached home without repeated requests");
             StartupLog.Write("Home smoke: library");
             await Safe(()=>Navigate(new("movies","","",0,"SortName",false),false));
             for(int i=0;i<50&&(gallery.Items.Count==0||status.Text!="已连接 · 1 项");i++)await Task.Delay(100);
             await Task.Delay(250);
             if(gallery.Items.Count==0||status.Text!="已连接 · 1 项")throw new InvalidOperationException("Media library did not render");
-            StartupLog.Write("Home smoke: slow cancellation, partial failure, full home and library passed");
-        }finally{CancelViewLoad();posterCts?.Cancel();api=previous;ShowLogin();}
+            int browseRequests=fixture.Requests;
+            await Safe(()=>Navigate(new("movies","","",0,"SortName",false),false));
+            if(fixture.Requests!=browseRequests||status.Text!="已连接 · 1 项"||!gallery.IsItemClickEnabled)throw new InvalidOperationException("Recent library cache not reused");
+            fixture.Slow=true;
+            await Safe(()=>Navigate(new("series","","",0,"SortName",false),false));
+            if(busy||gallery.IsItemClickEnabled||gallery.Items.Count!=12||heading.Text!="剧集"||status.Text!="")throw new InvalidOperationException("Cold library placeholder not displayed");
+            await Safe(()=>{RenderSettings();return Task.CompletedTask;});
+            StartupLog.Write("Home smoke: slow cancellation, partial failure, cached home/library and static placeholder passed");
+        }finally{CancelViewLoad();posterCts?.Cancel();ResetViewCache();api=previous;ShowLogin();}
     }
 }

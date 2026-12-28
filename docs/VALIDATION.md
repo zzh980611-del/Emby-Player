@@ -32,3 +32,5 @@ Version policy: retries/fixes of an unreleased failed build stay on the same ver
 EXE-only gate: verify EmbyPlayer.pri/App.xbf and runtime PRIs, run UI and video smoke in publish, build installer, install silently into a fresh CI directory, verify files and repeat the same smoke suite from the installed application. ZIP and x86 are paused. Test real machine installation, optional shortcuts and update afterward.
 
 Initial video regression: open a movie at restored/default window size, without maximizing or dragging; verify sound and image appear together, resize, maximize/restore, toggle fullscreen and settings panel, reopen a second movie. CI checks visible native child and measured dimensions before and after resizing, and decoded frames. Real GPU presentation remains a manual test.
+
+Navigation appearance: on a slow server first visit shows static theme-matched poster/hero shapes, not loading paragraphs. Return within 30s: reuse metadata and recent art without repeated API calls; after expiry fetch again. Verify both themes, rapid switching, empty sections, real failure/retry and account isolation. Existing video playback/installed EXE gates remain mandatory.
