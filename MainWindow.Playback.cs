@@ -1,3 +1,5 @@
+using Microsoft.UI;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Windowing;
@@ -21,7 +23,6 @@ public sealed partial class MainWindow {
     NumberBox liveSubPos=null!;
     Button applyQuality=null!;
     Button full=null!;
-    ComboBox discPlaylist=null!;
     NumberBox playlistNumber=null!;
     bool playerUiReady;
     void EnsurePlayerUi(){
