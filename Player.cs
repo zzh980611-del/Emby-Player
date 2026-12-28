@@ -97,32 +97,57 @@ internal sealed class ExternalMpv : IPlayer {
     public static async Task<ExternalMpv> Start(string exe,Settings settings,nint host=default) {
         if(!File.Exists(exe))throw new FileNotFoundException("请选择独立 mpv.exe");
         string name="EmbyPlayer-"+Guid.NewGuid().ToString("N");
-        var info=new ProcessStartInfo(exe){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Path.GetDirectoryName(exe)??AppContext.BaseDirectory,RedirectStandardError=true,RedirectStandardOutput=true};
-        info.ArgumentList.Add("--no-config");info.ArgumentList.Add("--force-window=yes");info.ArgumentList.Add("--input-ipc-server=\\\\.\\pipe\\"+name);
+        var info=new ProcessStartInfo(exe){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Path.GetDirectoryName(Path.GetFullPath(exe))!,RedirectStandardError=true,RedirectStandardOutput=true};
+        // Start idle with only essential arguments; negotiate optional settings after IPC connects.
+        info.ArgumentList.Add("--no-config");
+        info.ArgumentList.Add("--idle=yes");
+        info.ArgumentList.Add("--force-window=no");
+        info.ArgumentList.Add("--input-ipc-server="+@"\\.\pipe\"+name);
+        info.ArgumentList.Add("--no-terminal");
         if(host!=0)info.ArgumentList.Add("--wid="+host.ToInt64().ToString(CultureInfo.InvariantCulture));
-        var options=PlayerOptions.Build(settings);
-        // Prefer the broadly compatible D3D11 path for the isolated embedded process.
-        if(host!=0){options["vo"]="gpu";options["gpu-api"]="d3d11";options["osc"]="no";}
-        foreach(var (key,value) in options){
-            if(host==0&&key is ("osc" or "input-default-bindings"))continue;
-            if(key=="audio-spdif"&&value=="")continue;
-            if(key=="target-trc"&&value=="auto")continue;
-            info.ArgumentList.Add("--"+key+"="+value);
+        string? smokeLog=null;
+        if(StartupLog.SmokeMode){
+            smokeLog=Path.Combine(Path.GetDirectoryName(StartupLog.PathName)!,"mpv-smoke-"+name+".log");
+            info.ArgumentList.Add("--log-file="+smokeLog);
+            info.ArgumentList.Add("--msg-level=all=v");
         }
         var p=Process.Start(info)??throw new InvalidOperationException("mpv 启动失败");
-        // Do not persist arbitrary mpv messages: they can contain authenticated URLs.
-        p.ErrorDataReceived+=(_,e)=>{
-            if(e.Data==null)return;
-            var line=e.Data;
-            // Only fixed diagnostic categories or option identifiers; never write media URLs or credentials.
-            var option=System.Text.RegularExpressions.Regex.Match(line,@"(?i)(?:option |option=)[-']*([a-z][a-z0-9-]{1,60})");
-            if(option.Success&&(line.Contains("error",StringComparison.OrdinalIgnoreCase)||line.Contains("failed",StringComparison.OrdinalIgnoreCase)||line.Contains("not found",StringComparison.OrdinalIgnoreCase)))StartupLog.Playback("mpv option rejected: "+option.Groups[1].Value);
-            else if(line.Contains("error",StringComparison.OrdinalIgnoreCase)||line.Contains("failed",StringComparison.OrdinalIgnoreCase))StartupLog.Playback("mpv reported an error (message withheld for privacy)");
-        };
+        p.ErrorDataReceived+=(_,e)=>{if(e.Data!=null&&(e.Data.Contains("error",StringComparison.OrdinalIgnoreCase)||e.Data.Contains("failed",StringComparison.OrdinalIgnoreCase)))StartupLog.Playback("mpv stderr reported an error (details withheld)");};
         p.OutputDataReceived+=(_,e)=>{};
         p.BeginErrorReadLine();p.BeginOutputReadLine();
         var stream=new NamedPipeClientStream(".",name,PipeDirection.InOut,PipeOptions.Asynchronous);
-        try{await stream.ConnectAsync(10000);return new(p,stream);}catch{stream.Dispose();try{if(!p.HasExited)p.Kill();}catch{}p.Dispose();throw;}
+        ExternalMpv? engine=null;
+        try{
+            var deadline=Stopwatch.StartNew();
+            while(!stream.IsConnected){
+                if(p.HasExited)throw new InvalidOperationException("mpv 在建立 IPC 前退出，退出码 "+p.ExitCode);
+                if(deadline.Elapsed>TimeSpan.FromSeconds(20))throw new TimeoutException("mpv IPC 连接超过 20 秒");
+                try{await stream.ConnectAsync(500);}catch(TimeoutException){}
+            }
+            engine=new(p,stream);
+            StartupLog.Playback("IPC connected; mpv version "+await engine.Get("mpv-version"));
+            var options=PlayerOptions.Build(settings);
+            if(host!=0){options["vo"]="gpu";options["gpu-api"]="d3d11";options["osc"]="no";}
+            // Essential renderer setup must succeed. Nonessential options vary between mpv builds.
+            if(host!=0){
+                await engine.Command("set_property","options/vo","gpu");
+                await engine.Command("set_property","options/gpu-api","d3d11");
+            }
+            foreach(var (key,value) in options){
+                if(key=="idle"||(host!=0&&key is ("vo" or "gpu-api"))||(host==0&&key is ("osc" or "input-default-bindings")))continue;
+                if(key=="audio-spdif"&&value=="")continue;
+                if(key=="target-trc"&&value=="auto")continue;
+                try{await engine.Command("set_property","options/"+key,value);}
+                catch(InvalidOperationException){StartupLog.Playback("Unsupported optional mpv setting: "+key);}
+            }
+            return engine;
+        }catch(Exception ex){
+            StartupLog.Error("mpv startup/IPC",ex);
+            if(engine!=null)try{await engine.DisposeAsync();}catch{}
+            else{stream.Dispose();try{if(!p.HasExited)p.Kill();}catch{}p.Dispose();}
+            if(smokeLog!=null)try{if(File.Exists(smokeLog))StartupLog.Write("Local fixture mpv startup log:\n"+File.ReadAllText(smokeLog));}catch{}
+            throw;
+        }
     }
     public bool Exited {get{try{return process.HasExited;}catch{return true;}}}
     async Task<JsonElement> Request(string[] command) {
