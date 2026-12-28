@@ -2,7 +2,7 @@
 #define Arch "x64"
 #endif
 #ifndef AppVer
-#define AppVer "0.4.0"
+#define AppVer "0.4.1"
 #endif
 [Setup]
 AppId=EmbyPlayer

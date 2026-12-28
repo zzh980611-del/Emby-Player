@@ -30,3 +30,6 @@ Login-first startup, lazy playback controls, persistent library view, and local 
 
 ## v0.4.0
 UI is independently implemented with Mambo (https://github.com/Aaleo73/Mambo, GPL-3.0-or-later) as a visual reference: icon navigation and search, monochrome light/dark surfaces, featured backdrop and horizontal rails, full-page detail, collapsible playback controls. No Mambo source/assets are copied; not pixel-identical. Default embedded mpv now runs as a bundled isolated child process hosted in the client window; native libmpv implementation remains experimental and is not used by default. Select log folder in Settings; installers have optional Start Menu and desktop shortcuts. Cloud gate tests local video decoding, pause and seek; real Emby media, GPU/HDR, subtitle and device compatibility still need tests.
+
+## v0.4.1
+x64-only release (x86 paused). The embedded player now uses a dedicated .NET worker hosting libmpv directly and a private current-user named pipe verified against the worker PID. The mpv executable remains available as a separate external engine. CI requires decoded local video, pause and seek before packaging. This is an independently implemented Mambo-inspired interface, not a port of its UI or D3D11 composition engine.

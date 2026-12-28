@@ -310,7 +310,7 @@ public sealed partial class MainWindow {
                 started=true;
                 if(resumeAt>0){try{await p.Command("seek",PlayerOptions.Num(resumeAt),"absolute+exact");position=resumeAt;}catch{status.Text="此片源不能恢复原位置";}resumeAt=0;}
                 if(api!=null&&playback!=null){try{await api.Report("",playback,position,false);}catch{status.Text="服务器未确认播放开始";}}
-                StartupLog.Playback("Media playing");status.Text="播放中";playerNotice.Text=playingMode==0?"内置 mpv · 独立解码进程":"独立 mpv · IPC 已连接";
+                StartupLog.Playback("Media playing");status.Text="播放中";playerNotice.Text=playingMode==0?"内置 libmpv · 独立解码进程":"独立 mpv · IPC 已连接";
             }
             if(!tracksLoaded){tracksLoaded=true;await LoadServerSubtitles();await RefreshTracks();}
             if(pendingSeek is double seek){pendingSeek=null;await p.Command("seek",PlayerOptions.Num(seek),"absolute+exact");position=seek;await ReportProgress();}

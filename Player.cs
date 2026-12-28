@@ -148,11 +148,49 @@ internal sealed class ExternalMpv : IPlayer {
             throw;
         }
     }
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern bool GetNamedPipeServerProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe,out uint pid);
+    public static async Task<ExternalMpv> StartWorker(nint host,Settings settings){
+        var exe=Path.Combine(AppContext.BaseDirectory,"engine","EmbyPlayer.Engine.exe");
+        if(!File.Exists(exe))throw new FileNotFoundException("缺少内置播放器工作进程");
+        var name="EmbyEngine-"+Guid.NewGuid().ToString("N");
+        var info=new ProcessStartInfo(exe){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Path.GetDirectoryName(exe)!,RedirectStandardOutput=true,RedirectStandardError=true};
+        info.ArgumentList.Add(name);info.ArgumentList.Add(host.ToInt64().ToString(CultureInfo.InvariantCulture));info.ArgumentList.Add(Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
+        var p=Process.Start(info)??throw new InvalidOperationException("无法启动内置解码进程");
+        p.OutputDataReceived+=(_,e)=>{if(e.Data!=null)StartupLog.Playback("worker: "+e.Data);};
+        p.ErrorDataReceived+=(_,e)=>{if(e.Data!=null)StartupLog.Playback("worker: "+e.Data);};
+        p.BeginOutputReadLine();p.BeginErrorReadLine();
+        var stream=new NamedPipeClientStream(".",name,PipeDirection.InOut,PipeOptions.Asynchronous);
+        ExternalMpv? engine=null;
+        try{
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            var connecting=stream.ConnectAsync(timeout.Token);
+            var exited=p.WaitForExitAsync(timeout.Token);
+            if(await Task.WhenAny(connecting,exited)!=connecting){timeout.Cancel();throw new InvalidOperationException("内置解码进程在连接前退出或超时");}
+            await connecting;
+            if(!GetNamedPipeServerProcessId(stream.SafePipeHandle,out var server)||server!=(uint)p.Id)throw new InvalidOperationException("内置播放器管道验证失败");
+            engine=new(p,stream);
+            var config=new List<string>{"configure"};
+            foreach(var (key,value) in PlayerOptions.Build(settings)){
+                if(key=="audio-spdif"&&value=="")continue;
+                if(key=="target-trc"&&value=="auto")continue;
+                config.Add(key);config.Add(value);
+            }
+            await engine.Command(config.ToArray());
+            StartupLog.Playback("Worker initialized");
+            return engine;
+        }catch(Exception ex){
+            StartupLog.Error("Embedded worker",ex);
+            if(engine!=null)try{await engine.DisposeAsync();}catch{}
+            else{stream.Dispose();try{if(!p.HasExited)p.Kill();}catch{}p.Dispose();}
+            throw;
+        }
+    }
     public bool Exited {get{try{return process.HasExited;}catch{return true;}}}
     async Task<JsonElement> Request(string[] command) {
         await gate.WaitAsync();
         try{
-            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(4));var id=++request;
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(command[0]=="configure"?20:5));var id=++request;
             var line=JsonSerializer.Serialize(new{command,request_id=id});
             await writer.WriteLineAsync(line.AsMemory(),timeout.Token);
             while(true){var response=await reader.ReadLineAsync(timeout.Token)??throw new IOException("mpv IPC 已关闭");using var doc=JsonDocument.Parse(response);var root=doc.RootElement;if(root.N("request_id")!=id)continue;if(root.S("error")!="success")throw new InvalidOperationException("mpv IPC: "+root.S("error"));var data=root.P("data");return data.ValueKind==JsonValueKind.Undefined?default:data.Clone();}
@@ -174,9 +212,8 @@ internal sealed class EmbeddedPlayer : IPlayer {
         var hwnd=CreateWindowExW(0,"STATIC","",0x46000000,0,0,4,4,parent,0,0,0);
         if(hwnd==0)throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
         try{
-            var executable=Path.Combine(AppContext.BaseDirectory,"mpv","mpv.exe");
-            StartupLog.Playback("Start bundled mpv child process");
-            var engine=await ExternalMpv.Start(executable,settings,hwnd);
+            StartupLog.Playback("Start isolated libmpv worker");
+            var engine=await ExternalMpv.StartWorker(hwnd,settings);
             StartupLog.Playback("IPC connected");
             return new(hwnd,engine);
         }catch{DestroyWindow(hwnd);throw;}
