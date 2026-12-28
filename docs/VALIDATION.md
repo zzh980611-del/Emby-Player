@@ -28,3 +28,5 @@ v0.4.2: Verify slow and disconnected servers, rapid home/library/settings switch
 1.0: verify startup with unreachable saved server, navigation to settings while home/detail loading, cancelled stale requests, partial failure and retry, ordinary media-library browsing. Validate online-update version comparisons 1.0 vs 1.0.0.0 and 1.9 vs 2.0. No release until mandatory smoke tests pass.
 
 Version policy: retries/fixes of an unreleased failed build stay on the same version. Run numbers and commits identify attempts; a successful candidate still requires real-machine validation. Regression: open settings while home is loading, before and after playback, with visible page layout. Capture crash diagnostics for native failures without publishing raw dumps.
+
+EXE-only gate: verify EmbyPlayer.pri/App.xbf and runtime PRIs, run UI and video smoke in publish, build installer, install silently into a fresh CI directory, verify files and repeat the same smoke suite from the installed application. ZIP and x86 are paused. Test real machine installation, optional shortcuts and update afterward.

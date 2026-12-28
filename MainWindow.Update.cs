@@ -21,9 +21,9 @@ public sealed partial class MainWindow {
         var current=AppVersion.Current;
         if(AppVersion.Normalize(latest)<=AppVersion.Normalize(current)){if(manual)status.Text="已是最新版本";return;}
         if(!manual){if(!closing&&player==null&&pot==null&&!busy)status.Text="发现新版 "+tag+"，可在设置中检查更新。";return;}
-        var arch=RuntimeInformation.ProcessArchitecture==Architecture.X86?"x86":"x64";
+        if(RuntimeInformation.ProcessArchitecture!=Architecture.X64){status.Text="当前正式发行仅支持 Windows x64";return;}
         var portable=File.Exists(Path.Combine(AppContext.BaseDirectory,"portable.marker"));
-        var name=portable?$"EmbyPlayer-Portable-{arch}.zip":$"EmbyPlayer-Setup-{arch}.exe";
+        const string name="EmbyPlayer-Setup-x64.exe";
         var assets=release.A("assets");
         string Url(string file){
             var a=assets.FirstOrDefault(x=>x.S("name")==file);
@@ -31,7 +31,7 @@ public sealed partial class MainWindow {
             if(!url.StartsWith("https://github.com/zzh980611-del/Emby-Player/releases/download/",StringComparison.Ordinal))throw new InvalidOperationException("缺少可信发行文件："+file);
             return url;
         }
-        var dialog=new ContentDialog{XamlRoot=root.XamlRoot,Title="发现新版本 "+tag,Content=Text("当前版本："+AppVersion.Display+"\n"+name+"\n"+release.S("body")),PrimaryButtonText="下载更新",CloseButtonText="稍后"};
+        var dialog=new ContentDialog{XamlRoot=root.XamlRoot,Title="发现新版本 "+tag,Content=Text("当前版本："+AppVersion.Display+"\n"+name+(portable?"\n当前仅发布安装版；更新将改为安装方式，原账号设置保留。":"")+"\n"+release.S("body")),PrimaryButtonText="下载更新",CloseButtonText="稍后"};
         if(await dialog.ShowAsync()!=ContentDialogResult.Primary)return;
         var sums=await http.GetStringAsync(Url("SHA256SUMS.txt"));
         var expected=sums.Split('\n').Select(x=>x.Trim().Split(' ',StringSplitOptions.RemoveEmptyEntries)).FirstOrDefault(x=>x.Length==2&&x[1]==name)?[0];
@@ -46,12 +46,9 @@ public sealed partial class MainWindow {
             using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(30));
             while((n=await input.ReadAsync(buffer.AsMemory(),timeout.Token))>0){await output.WriteAsync(buffer.AsMemory(0,n),timeout.Token);count+=n;status.Text=$"下载更新 {count/1048576.0:0.0} MiB";}
         }
-        await using(var stream=File.OpenRead(file)){if(!Convert.ToHexString(await SHA256.HashDataAsync(stream)).Equals(expected,StringComparison.OrdinalIgnoreCase)){File.Delete(file);throw new InvalidOperationException("更新包校验失败");}}
-        if(portable){
-            status.Text="便携更新包已验证，请解压到新目录后运行";
-            Process.Start(new ProcessStartInfo("explorer.exe"){ArgumentList={folder},UseShellExecute=false});
-            return;
-        }
+        bool verified;
+        await using(var stream=File.OpenRead(file)){verified=Convert.ToHexString(await SHA256.HashDataAsync(stream)).Equals(expected,StringComparison.OrdinalIgnoreCase);}
+        if(!verified){File.Delete(file);throw new InvalidOperationException("更新包校验失败");}
         await StopPlayback();Save();
         Process.Start(new ProcessStartInfo(file){UseShellExecute=true});
         Close();
