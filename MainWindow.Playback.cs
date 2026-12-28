@@ -77,8 +77,8 @@ public sealed partial class MainWindow {
         AppWindow.SetPresenter(fullscreen?AppWindowPresenterKind.FullScreen:AppWindowPresenterKind.Overlapped);
         frame.ColumnDefinitions[0].Width=new GridLength(fullscreen?0:190);
         playerPage.ColumnDefinitions[1].Width=new GridLength(fullscreen?0:262);
-        foreach(var c in frame.Children)if(Grid.GetColumn(c)==0)c.Visibility=fullscreen?Visibility.Collapsed:Visibility.Visible;
-        foreach(var c in playerPage.Children)if(Grid.GetColumn(c)==1)c.Visibility=fullscreen?Visibility.Collapsed:Visibility.Visible;
+        foreach(var c in frame.Children)if(c is FrameworkElement fe && Grid.GetColumn(fe)==0)c.Visibility=fullscreen?Visibility.Collapsed:Visibility.Visible;
+        foreach(var c in playerPage.Children)if(c is FrameworkElement fe && Grid.GetColumn(fe)==1)c.Visibility=fullscreen?Visibility.Collapsed:Visibility.Visible;
         status.Visibility=fullscreen?Visibility.Collapsed:Visibility.Visible;
         page.Margin=fullscreen?new Thickness(0):new Thickness(12,18,18,8);full.Content=fullscreen?"退出全屏":"全屏";ResizeVideo();
     }
@@ -89,8 +89,8 @@ public sealed partial class MainWindow {
         catch{compact=false;status.Text="当前 Windows 不支持小窗模式";}
         frame.ColumnDefinitions[0].Width=new GridLength(compact?0:190);
         playerPage.ColumnDefinitions[1].Width=new GridLength(compact?0:262);
-        foreach(var c in frame.Children)if(Grid.GetColumn(c)==0)c.Visibility=compact?Visibility.Collapsed:Visibility.Visible;
-        foreach(var c in playerPage.Children)if(Grid.GetColumn(c)==1)c.Visibility=compact?Visibility.Collapsed:Visibility.Visible;
+        foreach(var c in frame.Children)if(c is FrameworkElement fe && Grid.GetColumn(fe)==0)c.Visibility=compact?Visibility.Collapsed:Visibility.Visible;
+        foreach(var c in playerPage.Children)if(c is FrameworkElement fe && Grid.GetColumn(fe)==1)c.Visibility=compact?Visibility.Collapsed:Visibility.Visible;
         page.Margin=compact?new Thickness(0):new Thickness(12,18,18,8);
         pip.Content=compact?"退出小窗":"小窗";ResizeVideo();
     }
