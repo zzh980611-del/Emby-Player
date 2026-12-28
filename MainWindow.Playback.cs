@@ -24,7 +24,8 @@ public sealed partial class MainWindow {
     Button applyQuality=null!;
     Button full=null!;
     NumberBox playlistNumber=null!;
-    bool playerUiReady;
+    bool playerUiReady,playPanelOpen;
+    FrameworkElement? playbackSide;
     void EnsurePlayerUi(){
         if(playerUiReady)return;
         StartupLog.Write("Creating playback controls");
@@ -66,7 +67,7 @@ public sealed partial class MainWindow {
         Put(playerPage,videoHost,1);videoHost.SizeChanged+=(_,_)=>ResizeVideo();videoHost.LayoutUpdated+=(_,_)=>ResizeVideo();
         var controls=new Grid{RowSpacing=6};controls.RowDefinitions.Add(new(){Height=GridLength.Auto});controls.RowDefinitions.Add(new(){Height=GridLength.Auto});
         Put(controls,progress);
-        var bar=Row(pauseButton,ActionButton("−10秒",()=>Command("seek","-10","relative")),ActionButton("+10秒",()=>Command("seek","10","relative")),clock,volume,full,pip);
+        var bar=Row(pauseButton,ActionButton("−10秒",()=>Command("seek","-10","relative")),ActionButton("+10秒",()=>Command("seek","10","relative")),clock,volume,Btn("音轨 / 字幕 / 设置",TogglePlaybackPanel),full,pip);
         var barScroll=new ScrollViewer{Content=bar,HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,VerticalScrollBarVisibility=ScrollBarVisibility.Disabled};Put(controls,barScroll,1);Put(playerPage,controls,2);
         audioTracks.Header="音轨";subTracks.Header="主字幕";secondaryTracks.Header="第二字幕";chapterBox.Header="章节";
         versionBox.Header="媒体版本";qualityBox.Header="画质";playerMode.Header="播放引擎";playerMode.ItemsSource=new[]{"内置 libmpv","独立 mpv","PotPlayer"};
@@ -83,7 +84,7 @@ public sealed partial class MainWindow {
             })),
             Text("倍速"),speed,Text("宽高比"),ratio,ActionButton("逐帧",()=>Command("frame-step")),ActionButton("后退一帧",()=>Command("frame-back-step")),ActionButton("置顶 / 取消置顶",ToggleTopmost),chapterBox,ActionButton("跳过片头",SkipIntro),ActionButton("跳过片尾 / 下一集",SkipCredits),ActionButton("下一集",PlayNext),
             playlistNumber,ActionButton("切换蓝光标题",ChangeDiscTitle),screenshot,Text("播放统计",18),statistics);
-        panel.Margin=new Thickness(12,0,0,0);var side=Scroll(panel);Grid.SetRowSpan(side,2);Put(playerPage,side,1,1);
+        panel.Margin=new Thickness(12,0,0,0);var side=Scroll(panel);Grid.SetRowSpan(side,2);Put(playerPage,side,1,1);playbackSide=side;SetPlaybackPanel(false);
         pauseButton.Click+=async (_,_)=>await Safe(async()=>{await Command("cycle","pause");await ReportProgress();});
         progress.ValueChanged+=(_,e)=>{if(!updatingControls&&player!=null&&started)pendingSeek=e.NewValue;};
         volume.ValueChanged+=async (_,e)=>{if(!updatingControls)await Safe(()=>Command("set","volume",PlayerOptions.Num(e.NewValue)));};
@@ -105,14 +106,16 @@ public sealed partial class MainWindow {
             }
         };
     }
+    void TogglePlaybackPanel(){if(fullscreen||compact)return;SetPlaybackPanel(!playPanelOpen);ResizeVideo();}
+    void SetPlaybackPanel(bool show){playPanelOpen=show;playerPage.ColumnDefinitions[1].Width=new GridLength(show?300:0);if(playbackSide!=null)playbackSide.Visibility=show?Visibility.Visible:Visibility.Collapsed;}
     void ToggleFull(){
         if(compact)ToggleCompact();
         fullscreen=!fullscreen;
         AppWindow.SetPresenter(fullscreen?AppWindowPresenterKind.FullScreen:AppWindowPresenterKind.Overlapped);
         frame.ColumnDefinitions[0].Width=new GridLength(fullscreen?0:190);
-        playerPage.ColumnDefinitions[1].Width=new GridLength(fullscreen?0:262);
+        playerPage.ColumnDefinitions[1].Width=new GridLength(fullscreen||!playPanelOpen?0:300);
         foreach(var c in frame.Children)if(c is FrameworkElement fe && Grid.GetColumn(fe)==0)c.Visibility=fullscreen?Visibility.Collapsed:Visibility.Visible;
-        foreach(var c in playerPage.Children)if(c is FrameworkElement fe && Grid.GetColumn(fe)==1)c.Visibility=fullscreen?Visibility.Collapsed:Visibility.Visible;
+        foreach(var c in playerPage.Children)if(c is FrameworkElement fe && Grid.GetColumn(fe)==1)c.Visibility=fullscreen||!playPanelOpen?Visibility.Collapsed:Visibility.Visible;
         status.Visibility=fullscreen?Visibility.Collapsed:Visibility.Visible;
         page.Margin=fullscreen?new Thickness(0):new Thickness(12,18,18,8);full.Content=fullscreen?"退出全屏":"全屏";ResizeVideo();
     }
@@ -122,9 +125,9 @@ public sealed partial class MainWindow {
         try{AppWindow.SetPresenter(compact?AppWindowPresenterKind.CompactOverlay:AppWindowPresenterKind.Overlapped);}
         catch{compact=false;status.Text="当前 Windows 不支持小窗模式";}
         frame.ColumnDefinitions[0].Width=new GridLength(compact?0:190);
-        playerPage.ColumnDefinitions[1].Width=new GridLength(compact?0:262);
+        playerPage.ColumnDefinitions[1].Width=new GridLength(compact||!playPanelOpen?0:300);
         foreach(var c in frame.Children)if(c is FrameworkElement fe && Grid.GetColumn(fe)==0)c.Visibility=compact?Visibility.Collapsed:Visibility.Visible;
-        foreach(var c in playerPage.Children)if(c is FrameworkElement fe && Grid.GetColumn(fe)==1)c.Visibility=compact?Visibility.Collapsed:Visibility.Visible;
+        foreach(var c in playerPage.Children)if(c is FrameworkElement fe && Grid.GetColumn(fe)==1)c.Visibility=compact||!playPanelOpen?Visibility.Collapsed:Visibility.Visible;
         page.Margin=compact?new Thickness(0):new Thickness(12,18,18,8);
         pip.Content=compact?"退出小窗":"小窗";ResizeVideo();
     }
@@ -191,7 +194,7 @@ public sealed partial class MainWindow {
             audioTracks.ItemsSource=subTracks.ItemsSource=secondaryTracks.ItemsSource=chapterBox.ItemsSource=null;
             speed.SelectedIndex=2;ratio.SelectedIndex=0;volume.Value=100;
         }finally{updatingControls=false;}
-        SwitchPage(playerPage);
+        SetPlaybackPanel(false);SwitchPage(playerPage);
         if(mode==2){
             var exe=PotPath();if(!File.Exists(exe))throw new FileNotFoundException("请在设置中选择已安装的 PotPlayer");
             var info=new ProcessStartInfo(exe){UseShellExecute=false};

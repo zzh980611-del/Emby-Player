@@ -99,7 +99,7 @@ internal sealed class EmbyApi : IDisposable {
     }
     public async Task Favorite(MediaItem item) => _=await Send(item.Favorite?HttpMethod.Delete:HttpMethod.Post,User+"/FavoriteItems/"+E(item.Id));
     public async Task Played(MediaItem item) => _=await Send(item.Data.P("UserData").B("Played")?HttpMethod.Delete:HttpMethod.Post,User+"/PlayedItems/"+E(item.Id));
-    public async Task<byte[]> Poster(string id) {using var req=new HttpRequestMessage(HttpMethod.Get,Resolve("/Items/"+E(id)+"/Images/Primary?maxWidth=240&quality=85"));req.Headers.TryAddWithoutValidation("X-Emby-Token",Token);using var r=await http.SendAsync(req);return r.IsSuccessStatusCode?await r.Content.ReadAsByteArrayAsync():Array.Empty<byte>();}
+    public async Task<byte[]> Poster(string id,bool backdrop=false) {using var req=new HttpRequestMessage(HttpMethod.Get,Resolve("/Items/"+E(id)+(backdrop?"/Images/Backdrop/0?maxWidth=1440&quality=85":"/Images/Primary?maxWidth=320&quality=85")));req.Headers.TryAddWithoutValidation("X-Emby-Token",Token);using var r=await http.SendAsync(req);return r.IsSuccessStatusCode?await r.Content.ReadAsByteArrayAsync():Array.Empty<byte>();}
     public async Task<StreamChoice[]> Sources(MediaItem item) {var j=await Send(HttpMethod.Get,"/Items/"+E(item.Id)+"/PlaybackInfo?UserId="+E(UserId));return j.A("MediaSources").Select(s=>new StreamChoice(s.S("Id"),(s.S("Name")==""?s.S("Container"):s.S("Name"))+" · "+(s.N("Bitrate")/1000000.0).ToString("0.#")+" Mbps",s)).ToArray();}
     public async Task<Playback> Open(MediaItem item,StreamChoice source,Quality q,long ticks) {
         long cap=q.Mbps==0?1000000000L:q.Mbps*1000000L;

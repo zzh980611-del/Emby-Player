@@ -27,3 +27,6 @@ Additional source changes: compact overlay, topmost toggle, frame stepping, cust
 
 ## v0.3.2 startup diagnostics
 Login-first startup, lazy playback controls, persistent library view, and local startup log at `%LOCALAPPDATA%\EmbyPlayer\logs\startup.log`. The Windows workflow checks that the initial window loads and remains running before packaging. This does not establish playback compatibility.
+
+## v0.4.0
+UI is independently implemented with Mambo (https://github.com/Aaleo73/Mambo, GPL-3.0-or-later) as a visual reference: icon navigation and search, monochrome light/dark surfaces, featured backdrop and horizontal rails, full-page detail, collapsible playback controls. No Mambo source/assets are copied; not pixel-identical. Default embedded mpv now runs as a bundled isolated child process hosted in the client window; native libmpv implementation remains experimental and is not used by default. Select log folder in Settings; installers have optional Start Menu and desktop shortcuts. Cloud gate tests local video decoding, pause and seek; real Emby media, GPU/HDR, subtitle and device compatibility still need tests.

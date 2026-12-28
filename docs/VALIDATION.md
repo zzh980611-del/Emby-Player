@@ -16,3 +16,5 @@ No Windows build, executable, or automated build workflow has been run or added.
 12. Validate third-party redistribution licenses, dependencies, publisher signing and install/uninstall before release.
 
 Startup regression: run both architectures without existing settings; verify login screen, saved-account restore, settings, repeated library navigation, and opening the first video. Examine startup.log if any crash occurs.
+
+v0.4.0: Verify home rails, hero backdrop and detail navigation in both themes. Verify custom and installation-directory logs with non-writable-folder fallback; both shortcut options on clean install/upgrade. CI smoke uses a generated AVI to exercise embedded IPC, decode, pause and seek. Reproduce the user's actual Emby playback on Windows; a smoke pass does not establish remote, HDR or device-specific compatibility.
