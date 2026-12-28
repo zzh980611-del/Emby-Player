@@ -4,6 +4,10 @@ on:
   push:
     paths:
       - '.github/workflows/windows-release.yml'
+      - '**/*.cs'
+      - '**/*.xaml'
+      - '**/*.csproj'
+      - 'installer.iss'
 permissions:
   contents: write
 jobs:
