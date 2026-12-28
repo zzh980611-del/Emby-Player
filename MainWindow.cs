@@ -84,6 +84,9 @@ public sealed partial class MainWindow : Window {
                 probe.Tick+=async (_,_)=>{
                     probe.Stop();if(root.ActualWidth<=0||root.ActualHeight<=0||page.Children.Count==0){Environment.Exit(1);return;}
                     try{
+                        StartupLog.Write("Smoke phase: home before playback");
+                        await VerifyHomeNavigation();
+                        StartupLog.Write("Smoke phase: playback");
                         var sample=Environment.GetEnvironmentVariable("EMBY_PLAYER_SMOKE_VIDEO");
                         if(!string.IsNullOrEmpty(sample)){
                             busy=true;settings.Hardware=false;settings.Passthrough=false;settings.Exclusive=false;
@@ -100,6 +103,7 @@ public sealed partial class MainWindow : Window {
                             await StopPlayback();ShowLogin();busy=false;
                             StartupLog.Playback("Smoke playback decoded video and accepted pause/seek");
                         }
+                        StartupLog.Write("Smoke phase: home after playback");
                         await VerifyHomeNavigation();
                         StartupLog.Write("Startup smoke ready");StartupLog.MarkReady();
                     }catch(Exception ex){StartupLog.Error("Playback smoke failed",ex);Environment.Exit(1);}
@@ -193,14 +197,24 @@ public sealed partial class MainWindow : Window {
         query.KeyDown+=async (_,e)=>{if(e.Key==Windows.System.VirtualKey.Enter)await Safe(Search);};
     }
     Task Search()=>Navigate(new("search",current.Section=="folder"?current.Parent:"",query.Text.Trim(),0,"SortName",false));
-    void CancelViewLoad(){var old=viewLoadCts;viewLoadCts=null;if(old!=null){old.Cancel();old.Dispose();}}
+    void CancelViewLoad(){
+        var old=viewLoadCts;viewLoadCts=null;
+        if(old!=null)_=CancelAndDispose(old);
+    }
+    static async Task CancelAndDispose(CancellationTokenSource source){
+        try{await source.CancelAsync().ConfigureAwait(false);}
+        catch(Exception ex){StartupLog.Error("Cancel page request",ex);}
+        finally{source.Dispose();}
+    }
     bool ActiveView(EmbyApi client,CancellationToken ct)=>!closing&&!ct.IsCancellationRequested&&ReferenceEquals(api,client);
     CancellationToken BeginViewLoad(){CancelViewLoad();viewLoadCts=new();return viewLoadCts.Token;}
     void SwitchPage(FrameworkElement element) {
         if(player is EmbeddedPlayer n)n.Visible(element==playerPage);
         if(page.Children.Count==1&&ReferenceEquals(page.Children[0],element))return;
+        StartupLog.Write("Switch page begin: "+element.GetType().Name);
         startupRestoreCts?.Cancel();CancelViewLoad();posterCts?.Cancel();
         page.Children.Clear();Put(page,element);
+        StartupLog.Write("Switch page end: "+element.GetType().Name);
     }
     Grid? libraryView;
     FrameworkElement? beforePlayback;
@@ -225,7 +239,7 @@ public sealed partial class MainWindow : Window {
         var client=api;
         if(push&&nav!=current)history.Push(current);
         current=nav;MarkNav(nav.Section);
-        var placeholder=Col(Text("正在加载媒体库",24),new ProgressRing{IsActive=true,Width=28,Height=28,HorizontalAlignment=HorizontalAlignment.Left},Text("可以切换到其他页面或打开设置。"));
+        var placeholder=Col(Text("正在加载媒体库",24),Text("可以切换到其他页面或打开设置。"));
         SwitchPage(Scroll(placeholder));var ct=BeginViewLoad();
         _=LoadBrowse(client,nav,ct);
     }
@@ -282,6 +296,7 @@ public sealed partial class MainWindow : Window {
         if(player!=null||pot!=null){_=Safe(async()=>{await StopPlayback();RenderSettings();});return;}RenderSettings();
     }
     void RenderSettings() {
+        StartupLog.Write("Settings build begin");
         MarkNav("settings");
         var server=new TextBox{Header="服务器地址",PlaceholderText="https://emby.example.com",Text=api?.Server??""};
         var username=new TextBox{Header="账号"};var password=new PasswordBox{Header="密码"};
@@ -313,7 +328,8 @@ public sealed partial class MainWindow : Window {
         var autoReduce=new CheckBox{Content="连续缓冲时自动尝试降低码率（实验）",IsChecked=settings.AutoReduceQuality};
         var cacheDisk=new CheckBox{Content="允许 mpv 使用磁盘缓存",IsChecked=settings.CacheOnDisk};
         var encoding=new TextBox{Header="字幕编码（auto、UTF-8、GB18030 等）",Text=settings.SubEncoding};
-        var form=Col(Text("设置",32),Text("服务器与账户",20),accountList,
+        StartupLog.Write("Settings controls ready");
+        var grouped=GroupSettings(Text("设置",32),Text("服务器与账户",20),accountList,
             Row(ActionButton("连接已保存账户",async()=>{await ConnectStored(accountList.SelectedIndex);}),ActionButton("移除此账户",async()=>{
                 int i=accountList.SelectedIndex;if(i<0)return;if(i==settings.LastAccount){await StopPlayback();api?.Dispose();api=null;settings.LastAccount=-1;}else if(i<settings.LastAccount)settings.LastAccount--;settings.Accounts.RemoveAt(i);Save();RenderSettings();})),
             server,username,password,ActionButton("登录 / 添加服务器",async()=>{var a=new EmbyApi(server.Text,settings.DeviceId);try{var account=await a.Login(username.Text,password.Password);password.Password="";int i=settings.Accounts.FindIndex(x=>x.Server==account.Server&&x.UserId==account.UserId);if(i<0){i=settings.Accounts.Count;settings.Accounts.Add(account);}else settings.Accounts[i]=account;await UseAccount(a,i);}catch{if(api!=a)a.Dispose();throw;}}),
@@ -328,7 +344,7 @@ public sealed partial class MainWindow : Window {
                 settings.SubLanguages=slang.Text;settings.AudioLanguages=alang.Text;settings.OverrideAss=ass.IsChecked==true;settings.Hardware=hardware.IsChecked==true;settings.Passthrough=spdif.IsChecked==true;settings.Exclusive=exclusive.IsChecked==true;settings.Sdr=sdr.IsChecked==true;settings.AutoNext=autoNext.IsChecked==true;settings.CacheMiB=(int)Bound(cache.Value,256,64,4096);Save();status.Text="设置已保存，下次播放生效。";
             }),
             Text("PotPlayer 必须自行安装；其远程播放使用带令牌的媒体链接，无法可靠读取进度。仅在可信服务器和本机上使用。",12),Text("关于",20),Text("Emby Player "+AppVersion.Display+" · Windows x64"),ActionButton("检查更新",()=>CheckUpdate(true)));
-        var grouped=GroupSettings(form);grouped.MaxWidth=760;grouped.HorizontalAlignment=HorizontalAlignment.Stretch;grouped.Margin=new Thickness(24,12,24,32);SwitchPage(Scroll(grouped));
+        StartupLog.Write("Settings groups ready");grouped.MaxWidth=760;grouped.HorizontalAlignment=HorizontalAlignment.Stretch;grouped.Margin=new Thickness(24,12,24,32);SwitchPage(Scroll(grouped));StartupLog.Write("Settings attached");
     }
     static double Bound(double v,double fallback,double min,double max)=>Math.Clamp(double.IsFinite(v)?v:fallback,min,max);
     async Task ConnectStored(int i) {
@@ -350,7 +366,7 @@ public sealed partial class MainWindow : Window {
         if(api==null)return;
         if(!selected.Playable){await Navigate(new("folder",selected.Id,"",0,selected.Type=="Season"?"IndexNumber":"SortName",false));heading.Text=selected.Name;return;}
         var client=api;
-        SwitchPage(Scroll(Col(Text(selected.Label,28),new ProgressRing{IsActive=true,Width=24,Height=24,HorizontalAlignment=HorizontalAlignment.Left},Text("正在加载影片信息，可切换页面。"))));
+        SwitchPage(Scroll(Col(Text(selected.Label,28),Text("正在加载影片信息，可切换页面。"))));
         var ct=BeginViewLoad();
         _=LoadDetail(client,selected,ct);
     }

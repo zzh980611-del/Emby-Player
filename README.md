@@ -46,3 +46,6 @@ Home and library requests release the action gate immediately, use cancellable p
 
 ## Version 1.0
 Version numbering starts at 1.0 and advances 1.1–1.9, 2.0–2.9, etc. Only x64 is built. Startup restore, home and detail fetching no longer hold the global UI action gate; obsolete requests cancel on navigation. Automatic update checks are non-modal and only notify of stable releases. Home and detail regression tests use a deliberately slow/failing local fake server. Real-server crash diagnosis still requires the affected PC's startup.log. Existing account/settings format is preserved.
+
+### 1.0 build repairs (same release version)
+Failed builds and unreleased fixes do not increment the product version. Build numbers and commit IDs distinguish attempts. After the stable release, the next release is 1.1, with 1.9 followed by 2.0. The current WinUI crash investigation removes animated loading controls, builds settings groups without reparenting XAML elements, cancels obsolete requests asynchronously, and exercises slow-home navigation both before and after video playback. CI logs Windows crash events and analyzes a local WER minidump if the debugger is available; raw dumps are not published. The exact cause of 0xC000027B remains unconfirmed until runtime diagnostics and regression tests pass.

@@ -31,33 +31,44 @@ public sealed partial class MainWindow {
             var home=new Nav("home","","",0,"SortName",false);
             // Actual action gate must return before a deliberately stalled API completes.
             await Safe(()=>Navigate(home,false));
+            StartupLog.Write("Home smoke: slow requests launched");
             var pending=homeLoadTask;
             if(busy||pending.IsCompleted)throw new InvalidOperationException("Home action did not release gate");
+            // Yield to the real XAML dispatcher so the loading page is actually laid out.
+            await Task.Delay(250);
+            StartupLog.Write("Home smoke: open settings during slow requests");
             bool settingsOpened=false;
             await Safe(()=>{RenderSettings();settingsOpened=true;return Task.CompletedTask;});
+            await Task.Delay(250);
+            StartupLog.Write("Home smoke: settings navigation returned");
             if(!settingsOpened||selectedSection!="settings")throw new InvalidOperationException("Settings blocked by loading home");
-            await pending.WaitAsync(TimeSpan.FromSeconds(3));
+            await pending.WaitAsync(TimeSpan.FromSeconds(5));
             if(fixture.Cancelled==0)throw new InvalidOperationException("Home requests not cancelled");
             // A slow detail request must also release the action gate and cancel on navigation.
             var sample=new MediaItem(System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>("{\"Id\":\"fixture-movie\",\"Name\":\"Test movie\",\"Type\":\"Movie\",\"MediaType\":\"Video\"}"));
             int cancelledBefore=fixture.Cancelled;
+            StartupLog.Write("Home smoke: slow detail");
             await Safe(()=>OpenItem(sample));
             if(busy)throw new InvalidOperationException("Detail action held global gate");
             await Safe(()=>{RenderSettings();return Task.CompletedTask;});
             for(int i=0;i<30&&fixture.Cancelled<=cancelledBefore;i++)await Task.Delay(50);
             if(fixture.Cancelled<=cancelledBefore)throw new InvalidOperationException("Detail request not cancelled");
             if(AppVersion.Normalize(new Version(1,0))!=AppVersion.Normalize(new Version(1,0,0,0))||AppVersion.Normalize(new Version(2,0))<=AppVersion.Normalize(new Version(1,9)))throw new InvalidOperationException("Version ordering failed");
+            StartupLog.Write("Home smoke: partial failure");
             fixture.Slow=false;fixture.FailMovies=true;
             await Safe(()=>Navigate(home,false));
             await homeLoadTask.WaitAsync(TimeSpan.FromSeconds(8));
             if(currentItems.Length==0||!status.Text.Contains("部分加载失败"))throw new InvalidOperationException("Partial home result not displayed");
+            StartupLog.Write("Home smoke: full home");
             fixture.FailMovies=false;
             await Safe(()=>Navigate(home,false));
             await homeLoadTask.WaitAsync(TimeSpan.FromSeconds(8));
             if(status.Text!="首页加载完成"||page.Children.Count!=1||page.Children[0] is not ScrollViewer scroll||scroll.Content is not StackPanel panel||panel.Children.Count<4)throw new InvalidOperationException("Home not rendered");
+            StartupLog.Write("Home smoke: library");
             await Safe(()=>Navigate(new("movies","","",0,"SortName",false),false));
-            for(int i=0;i<30&&gallery.Items.Count==0;i++)await Task.Delay(100);
-            if(gallery.Items.Count==0)throw new InvalidOperationException("Media library did not render");
+            for(int i=0;i<50&&(gallery.Items.Count==0||status.Text!="已连接 · 1 项");i++)await Task.Delay(100);
+            await Task.Delay(250);
+            if(gallery.Items.Count==0||status.Text!="已连接 · 1 项")throw new InvalidOperationException("Media library did not render");
             StartupLog.Write("Home smoke: slow cancellation, partial failure, full home and library passed");
         }finally{CancelViewLoad();posterCts?.Cancel();api=previous;ShowLogin();}
     }

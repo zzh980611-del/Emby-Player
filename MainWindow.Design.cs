@@ -28,10 +28,9 @@ public sealed partial class MainWindow {
         var b=ActionButton(title,action);b.Content=Row(marker,icon,label);b.HorizontalAlignment=HorizontalAlignment.Stretch;b.HorizontalContentAlignment=HorizontalAlignment.Left;b.Padding=new Thickness(2,9,10,9);b.BorderThickness=new Thickness(0);b.CornerRadius=new CornerRadius(10);b.Background=Brush(0,0,0,0);
         if(section!=""){sectionButtons[section]=b;sectionMarks[section]=marker;}return b;
     }
-    StackPanel GroupSettings(StackPanel flat){
+    StackPanel GroupSettings(params UIElement[] items){
         settingsGroups.Clear();
         var grouped=new StackPanel{Spacing=18};StackPanel? currentGroup=null;
-        var items=flat.Children.ToArray();flat.Children.Clear();
         foreach(var item in items){
             if(item is TextBlock heading&&heading.FontSize>=20){
                 heading.FontSize=heading.Text=="设置"?28:18;
@@ -77,7 +76,7 @@ public sealed partial class MainWindow {
     async Task LoadHome(EmbyApi client,StackPanel featuredHost,StackPanel resumeHost,StackPanel latestHost,StackPanel moviesHost,CancellationToken ct){
         int failed=0;
         async Task Section(string label,string section,StackPanel host,Action<MediaItem[]> render){
-            host.Children.Add(Row(new ProgressRing{IsActive=true,Width=20,Height=20},Text("正在加载"+label)));
+            host.Children.Add(Text("正在加载"+label+"…",14));
             try{
                 using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);deadline.CancelAfter(TimeSpan.FromSeconds(12));
                 StartupLog.Write("Home request started: "+section);
