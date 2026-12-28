@@ -19,7 +19,7 @@ internal static class PlayerOptions {
         ["idle"]="yes",["keep-open"]="yes",["cache"]="yes",["demuxer-max-bytes"]=Math.Clamp(s.CacheMiB,64,4096)+"MiB",
         ["sub-auto"]="fuzzy",["slang"]=s.SubLanguages,["alang"]=s.AudioLanguages,
         ["sub-font"]=s.Font,["sub-font-size"]=Num(s.FontSize),["sub-color"]=s.SubColor,
-        ["sub-border-size"]=Num(s.Border),["sub-pos"]=Num(s.SubPosition),["sub-ass-override"]=s.OverrideAss?"force":"yes",
+        ["sub-outline-size"]=Num(s.Border),["sub-pos"]=Num(s.SubPosition),["sub-ass-override"]=s.OverrideAss?"force":"yes",
         ["audio-spdif"]=s.Passthrough?"ac3,eac3,dts,dts-hd,truehd":"",
         ["audio-exclusive"]=s.Exclusive?"yes":"no",["ao"]="wasapi",
         ["target-colorspace-hint"]="auto",["target-trc"]=s.Sdr?"bt.1886":"auto",
@@ -118,7 +118,7 @@ internal sealed class ExternalMpv : IPlayer {
     }
     public async Task Command(params string[] args)=>_=await Request(args);
     public async Task<string> Get(string name){try{var v=await Request(new[]{"get_property",name});return v.ValueKind switch{JsonValueKind.String=>v.GetString()??"",JsonValueKind.True=>"yes",JsonValueKind.False=>"no",JsonValueKind.Number=>v.GetRawText(),_=>""};}catch(InvalidOperationException){return "";}}
-    public async ValueTask DisposeAsync(){try{if(!Exited){await Command("quit");}}catch{}try{if(!Exited)process.Kill();}catch{}pipe.Dispose();reader.Dispose();writer.Dispose();process.Dispose();}
+    public async ValueTask DisposeAsync(){try{if(!Exited){await Command("quit");}}catch{}try{if(!Exited)process.Kill();}catch{}try{writer.Dispose();}catch{}try{reader.Dispose();}catch{}pipe.Dispose();process.Dispose();}
 }
 internal static class Disc {
     public static string Resolve(string path) {

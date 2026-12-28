@@ -69,7 +69,7 @@ public sealed partial class MainWindow : Window {
         root.Children.Add(frame);Grid.SetRow(status,1);status.Margin=new Thickness(20,8,20,10);root.Children.Add(status);
         Content=root;ApplyTheme();
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1280,820));
-        AppWindow.Closing+=async (_,e)=>{if(closing)return;e.Cancel=true;closing=true;timer.Stop();await StopPlayback();api?.Dispose();Close();};
+        AppWindow.Closing+=async (_,e)=>{if(closing)return;e.Cancel=true;closing=true;timer.Stop();while(busy)await Task.Delay(100);await StopPlayback();api?.Dispose();Close();};
         root.SizeChanged+=(_,_)=>ResizeVideo();
         root.Loaded+=async (_,_)=>{if(initialized)return;initialized=true;await Safe(async()=>{if(settings.LastAccount>=0&&settings.LastAccount<settings.Accounts.Count){try{await ConnectStored(settings.LastAccount);return;}catch{status.Text="保存的登录已失效，请重新连接。";}}ShowSettings();});};
         timer.Tick+=async (_,_)=>await Tick();
@@ -219,7 +219,7 @@ public sealed partial class MainWindow : Window {
     async Task<string?> PickFolder(){var p=new FolderPicker();p.FileTypeFilter.Add("*");WinRT.Interop.InitializeWithWindow.Initialize(p,WinRT.Interop.WindowNative.GetWindowHandle(this));return (await p.PickSingleFolderAsync())?.Path;}
     async Task OpenItem(MediaItem selected) {
         if(api==null)return;
-        if(!selected.Playable){await Navigate(new("folder",selected.Id,"",0,"SortName",false));heading.Text=selected.Name;return;}
+        if(!selected.Playable){await Navigate(new("folder",selected.Id,"",0,selected.Type=="Season"?"IndexNumber":"SortName",false));heading.Text=selected.Name;return;}
         var item=await api.Detail(selected.Id);
         var choices=await api.Sources(item);
         var version=new ComboBox{Header="影片版本",ItemsSource=choices,SelectedIndex=choices.Length>0?0:-1,HorizontalAlignment=HorizontalAlignment.Stretch};
@@ -228,7 +228,7 @@ public sealed partial class MainWindow : Window {
         var resume=new CheckBox{Content="从 "+FormatTime(item.Resume/(double)TimeSpan.TicksPerSecond)+" 继续观看",IsChecked=item.Resume>0,IsEnabled=item.Resume>0};
         var info=Text("");void UpdateInfo(){if(version.SelectedItem is StreamChoice s)info.Text=MediaDescription(s.Data);}
         version.SelectionChanged+=(_,_)=>UpdateInfo();UpdateInfo();
-        var favorite=ActionButton(item.Favorite?"取消收藏":"添加收藏",async()=>{await api.Favorite(item);status.Text="收藏已更新；重新打开影片可查看状态。";});
+        
         // Dialog already owns the current Safe operation; these actions must not call Safe again.
         var fav=Btn(item.Favorite?"取消收藏":"添加收藏",async()=>{try{await api.Favorite(item);status.Text="收藏已更新";}catch{status.Text="收藏更新失败";}});
         var played=Btn(item.Data.P("UserData").B("Played")?"标记未观看":"标记已观看",async()=>{try{await api.Played(item);status.Text="观看状态已更新";}catch{status.Text="观看状态更新失败";}});

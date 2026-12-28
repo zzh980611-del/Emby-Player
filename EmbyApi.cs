@@ -71,7 +71,31 @@ internal sealed class EmbyApi : IDisposable {
         }
         var j=await Send(HttpMethod.Get,path);var items=j.A("Items").Select(x=>new MediaItem(x)).ToArray();return(items,(int)Math.Max(items.Length,j.N("TotalRecordCount")));
     }
-    public async Task<MediaItem> Detail(string id)=>new(await Send(HttpMethod.Get,User+"/Items/"+E(id)));
+    public async Task<MediaItem> Detail(string id)=>new(await Send(HttpMethod.Get,User+"/Items/"+E(id)+"?Fields=Chapters,MediaStreams,Overview"));
+    public async Task<MediaItem?> NextEpisode(MediaItem item){
+        var series=item.Data.S("SeriesId");if(series=="")return null;
+        var j=await Send(HttpMethod.Get,"/Shows/"+E(series)+"/Episodes?UserId="+E(UserId)+"&StartItemId="+E(item.Id)+"&Limit=8&Fields=Chapters,Overview&IsMissing=false");
+        var items=j.A("Items").Select(x=>new MediaItem(x)).ToArray();
+        int i=Array.FindIndex(items,x=>x.Id==item.Id);
+        return i>=0&&i+1<items.Length?items[i+1]:null;
+    }
+    public async Task<StreamChoice[]> SearchSubtitles(Playback p,string lang){
+        var j=await Send(HttpMethod.Get,"/Items/"+E(p.ItemId)+"/RemoteSearch/Subtitles/"+E(lang)+"?MediaSourceId="+E(p.SourceId));
+        if(j.ValueKind!=JsonValueKind.Array)return Array.Empty<StreamChoice>();
+        return j.EnumerateArray().Where(x=>x.S("Id")!="").Select(x=>new StreamChoice(x.S("Id"),x.S("Name")+" · "+x.S("ProviderName")+" · "+x.S("Format")+(x.B("IsHashMatch")?" · 精确匹配":""),x)).ToArray();
+    }
+    public async Task<string> FetchSubtitle(StreamChoice s) {
+        var ext=s.Data.S("Format").TrimStart('.').ToLowerInvariant();
+        if(ext is not ("srt" or "ass" or "ssa" or "vtt" or "sub" or "smi" or "txt"))throw new InvalidOperationException("此字幕格式需由服务器直接保存");
+        using var req=new HttpRequestMessage(HttpMethod.Get,Resolve("/Providers/Subtitles/Subtitles/"+E(s.Id)));
+        req.Headers.TryAddWithoutValidation("X-Emby-Token",Token);
+        using var response=await http.SendAsync(req,HttpCompletionOption.ResponseHeadersRead);if(!response.IsSuccessStatusCode)throw new InvalidOperationException("字幕下载 HTTP "+(int)response.StatusCode);
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));await using var input=await response.Content.ReadAsStreamAsync(timeout.Token);
+        using var buffer=new MemoryStream();var bytes=new byte[65536];int n;
+        while((n=await input.ReadAsync(bytes.AsMemory(),timeout.Token))>0){if(buffer.Length+n>16*1024*1024)throw new InvalidOperationException("字幕超过 16 MiB 限制");buffer.Write(bytes,0,n);}
+        if(buffer.Length==0)throw new InvalidOperationException("服务器返回空字幕");
+        var folder=Path.Combine(Settings.Folder,"subtitles");Directory.CreateDirectory(folder);var path=Path.Combine(folder,Guid.NewGuid().ToString("N")+"."+ext);File.WriteAllBytes(path,buffer.ToArray());return path;
+    }
     public async Task Favorite(MediaItem item) => _=await Send(item.Favorite?HttpMethod.Delete:HttpMethod.Post,User+"/FavoriteItems/"+E(item.Id));
     public async Task Played(MediaItem item) => _=await Send(item.Data.P("UserData").B("Played")?HttpMethod.Delete:HttpMethod.Post,User+"/PlayedItems/"+E(item.Id));
     public async Task<byte[]> Poster(string id) {using var req=new HttpRequestMessage(HttpMethod.Get,Resolve("/Items/"+E(id)+"/Images/Primary?maxWidth=240&quality=85"));req.Headers.TryAddWithoutValidation("X-Emby-Token",Token);using var r=await http.SendAsync(req);return r.IsSuccessStatusCode?await r.Content.ReadAsByteArrayAsync():Array.Empty<byte>();}

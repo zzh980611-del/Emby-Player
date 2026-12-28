@@ -1,0 +1,16 @@
+# Windows validation checklist
+
+No Windows build, executable, or automated build workflow has been run or added.
+ 
+1. Restore the pinned .NET 8 and Windows App SDK dependencies; compile x64 and start on Windows 10/11.
+2. Place a compatible mpv.exe in mpv/ and mpv-2.dll or libmpv-2.dll in the application folder (plus matching native libraries); verify both engines and the uninstaller.
+3. Test login, restart and DPAPI restore; confirm settings.json contains encrypted Secret only, not password or Token. Test different accounts and reverse-proxy base paths over HTTPS.
+4. Browse >60 items, series/seasons, search, favorites, resume, poster load and version selection. Verify permissions and disabled transcode server behavior.
+5. Verify direct play, direct stream, bitrate caps and resolution against server dashboard; validate HLS seeking, progress, stop, reconnect and next episode including season boundaries.
+6. Test embedded/external mpv on different DPI monitors, fullscreen, keyboard, pause, seek, chapter, screenshot and external-player exit.
+7. Test SRT, ASS fonts and effects, PGS, VobSub, dual track layout, subtitle offsets, server provider search, failed provider and unsupported format.
+8. Test unencrypted ISO/BDMV from local and mapped paths, correct title selection and chapter navigation. Full menus and remote ISO streaming remain unsupported.
+9. Test SDR, HDR10, HLG and Dolby Vision sources with a real HDR display. Record renderer state separately from the display's actual input signal. Never label Dolby Vision/FEL as verified without a real compatible pipeline.
+10. Test TrueHD/Atmos, E-AC-3/Atmos and DTS-HD MA/DTS:X with an HDMI AVR, PCM fallback, exclusive mode, hardware decode and sustained high-bitrate media.
+11. Test PotPlayer launch (user-installed), token warning, and inability to report authoritative progress; do not advertise full PotPlayer synchronization.
+12. Validate third-party redistribution licenses, dependencies, publisher signing and install/uninstall before release.

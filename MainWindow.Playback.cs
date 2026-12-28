@@ -36,7 +36,7 @@ public sealed partial class MainWindow {
         versionBox.Header="媒体版本";qualityBox.Header="画质";playerMode.Header="播放引擎";playerMode.ItemsSource=new[]{"内置 libmpv","独立 mpv","PotPlayer"};
         var screenshot=ActionButton("截图",Screenshot);
         var panel=Col(Text("播放设置",18),playerNotice,versionBox,qualityBox,playerMode,applyQuality,audioTracks,subTracks,secondaryTracks,
-            ActionButton("刷新音轨与字幕",RefreshTracks),ActionButton("加载本地外挂字幕",AddSubtitle),
+            ActionButton("刷新音轨与字幕",RefreshTracks),ActionButton("加载本地外挂字幕",AddSubtitle),ActionButton("在线搜索字幕",SearchRemoteSubtitle),
             primaryDelay,secondaryDelay,audioDelay,liveSize,liveSubPos,
             Btn("应用字幕与同步设置",()=>Safe(async()=>{
                 await Command("set","sub-delay",PlayerOptions.Num(Bound(primaryDelay.Value,0,-3600,3600)));
@@ -45,7 +45,7 @@ public sealed partial class MainWindow {
                 await Command("set","sub-font-size",PlayerOptions.Num(Bound(liveSize.Value,40,10,100)));
                 await Command("set","sub-pos",PlayerOptions.Num(Bound(liveSubPos.Value,95,0,100)));
             })),
-            Text("倍速"),speed,Text("宽高比"),ratio,chapterBox,ActionButton("下一集",PlayNext),
+            Text("倍速"),speed,Text("宽高比"),ratio,chapterBox,ActionButton("跳过片头",SkipIntro),ActionButton("跳过片尾 / 下一集",SkipCredits),ActionButton("下一集",PlayNext),
             playlistNumber,ActionButton("切换蓝光标题",ChangeDiscTitle),screenshot,Text("播放统计",18),statistics);
         panel.Margin=new Thickness(12,0,0,0);var side=Scroll(panel);Grid.SetRowSpan(side,2);Put(playerPage,side,1,1);
         pauseButton.Click+=async (_,_)=>await Safe(async()=>{await Command("cycle","pause");await ReportProgress();});
@@ -102,9 +102,16 @@ public sealed partial class MainWindow {
         if(mode==2&&!await ConfirmPot())return;
         var client=api;
         await StopPlayback();
-        var p=await client.Open(item,version,q,(long)(resume*TimeSpan.TicksPerSecond));
-        playingItem=item;playingVersion=version;versions=options;playback=p;localPath="";discPath="";
-        try{await StartEngine(p.Url,mode,resume,item.Label,true,q);}
+        Playback p;
+        string disc="";
+        string candidate=version.Data.S("Path");
+        if(q.Mbps==0&&mode!=2&&candidate!=""&&(version.Data.S("VideoType") is "BluRay" or "Iso"||candidate.EndsWith(".iso",StringComparison.OrdinalIgnoreCase)||candidate.EndsWith("BDMV",StringComparison.OrdinalIgnoreCase))){
+            try{disc=Disc.Resolve(candidate);}catch{}
+        }
+        if(disc!="")p=new("bd://longest",item.Id,version.Id,Guid.NewGuid().ToString("N"),"DirectPlay",(long)(resume*TimeSpan.TicksPerSecond),version.Data);
+        else p=await client.Open(item,version,q,(long)(resume*TimeSpan.TicksPerSecond));
+        playingItem=item;playingVersion=version;versions=options;playback=p;localPath="";discPath=disc;
+        try{await StartEngine(p.Url,mode,resume,item.Label,disc=="",q);}
         catch{await StopPlayback();RebuildLibrary();throw;}
     }
     async Task OpenLocal(){var path=await PickFile("*");if(path==null)return;if(Path.GetExtension(path).Equals(".iso",StringComparison.OrdinalIgnoreCase)||Path.GetFileName(path).Equals("index.bdmv",StringComparison.OrdinalIgnoreCase)){await StartLocalDisc(Disc.Resolve(path));return;}await StartLocal(path);}
@@ -142,7 +149,7 @@ public sealed partial class MainWindow {
         }
         if(mode==0){player=new NativePlayer(WinRT.Interop.WindowNative.GetWindowHandle(this),settings);ResizeVideo();}else player=await ExternalMpv.Start(MpvPath(),settings);
         playerNotice.Text=mode==0?"内置播放器 · 等待媒体加载":"独立 mpv · IPC 控制";
-        if(remote)await player.Command("set","http-header-fields","X-Emby-Token: "+api!.Token);
+        if(api!=null&&playback!=null)await player.Command("set","http-header-fields","X-Emby-Token: "+api.Token);
         if(discPath!="")await player.Command("set","bluray-device",discPath);
         await player.Command("loadfile",path);
         status.Text="正在打开媒体";
@@ -167,6 +174,35 @@ public sealed partial class MainWindow {
         if(player==null){status.Text="请在 PotPlayer 中添加字幕";return;}
         var path=await PickFile(".srt",".ass",".ssa",".vtt",".sup",".idx",".sub",".smi",".txt");
         if(path!=null){await player.Command("sub-add",path,"select");await RefreshTracks();}
+    }
+    async Task SearchRemoteSubtitle(){
+        if(api==null||playback==null||player==null)throw new InvalidOperationException("请先使用内置播放器或独立 mpv 播放 Emby 影片");
+        if(player is NativePlayer native)native.Visible(false);
+        try{
+            var lang=new ComboBox{ItemsSource=new[]{"zho","chi","eng","jpn","kor"},SelectedIndex=0};
+            var results=new ListView{SelectionMode=ListViewSelectionMode.Single,Height=260};
+            var note=Text("搜索依赖 Emby 服务器配置的字幕提供商。",12);
+            var dialog=new ContentDialog{Title="在线字幕",XamlRoot=root.XamlRoot,PrimaryButtonText="下载并加载",CloseButtonText="关闭",IsPrimaryButtonEnabled=false};
+            var search=Btn("搜索",async()=>{try{dialog.IsPrimaryButtonEnabled=false;note.Text="搜索中…";var found=await api.SearchSubtitles(playback,(string)lang.SelectedItem);results.ItemsSource=found;note.Text=found.Length==0?"未找到结果，检查字幕提供商配置。":found.Length+" 条结果";}catch{note.Text="搜索失败，请检查服务器字幕提供商及权限。";}});
+            results.SelectionChanged+=(_,_)=>dialog.IsPrimaryButtonEnabled=results.SelectedItem is StreamChoice;
+            dialog.Content=Col(Row(lang,search),note,results);
+            if(await dialog.ShowAsync()==ContentDialogResult.Primary&&results.SelectedItem is StreamChoice choice){var path=await api.FetchSubtitle(choice);await player.Command("sub-add",path,"select");await RefreshTracks();status.Text="已加载在线字幕";}
+        }finally{if(player is NativePlayer n)n.Visible(true);}
+    }
+    double? Marker(string name){
+        if(playingItem==null)return null;
+        foreach(var c in playingItem.Data.A("Chapters"))if(c.S("MarkerType").Equals(name,StringComparison.OrdinalIgnoreCase))return c.N("StartPositionTicks")/(double)TimeSpan.TicksPerSecond;
+        return null;
+    }
+    async Task SkipIntro(){
+        var end=Marker("IntroEnd");if(player==null||end is not double seconds||seconds<=position){status.Text="服务器未提供可用的片头结束标记";return;}
+        await player.Command("seek",PlayerOptions.Num(seconds),"absolute+exact");position=seconds;await ReportProgress();
+    }
+    async Task SkipCredits(){
+        var marker=Marker("CreditsStart");
+        if(player==null||marker is not double start||position<start-5){status.Text="尚未到达服务器标记的片尾，或没有片尾标记";return;}
+        if(duration>0){await player.Command("seek",PlayerOptions.Num(Math.Max(0,duration-.3)),"absolute+exact");position=duration;}
+        await ReportProgress();if(settings.AutoNext)await TryNext();
     }
     async Task LoadServerSubtitles(){
         if(playback==null||player==null||api==null)return;
@@ -239,8 +275,13 @@ public sealed partial class MainWindow {
     async Task PlayNext(){if(!await TryNext())status.Text="当前列表没有下一集";}
     async Task<bool> TryNext(){
         if(api==null||playingItem?.Type!="Episode")return false;
-        int i=Array.FindIndex(playQueue,x=>x.Id==playingItem.Id);if(i<0||i+1>=playQueue.Length)return false;
-        var nextItem=playQueue[i+1];if(nextItem.Type!="Episode"||nextItem.Data.S("SeriesId")!=playingItem.Data.S("SeriesId"))return false;
+        MediaItem? nextItem=null;
+        try{nextItem=await api.NextEpisode(playingItem);}catch{}
+        if(nextItem==null){
+            int i=Array.FindIndex(playQueue,x=>x.Id==playingItem.Id);
+            if(i>=0&&i+1<playQueue.Length&&playQueue[i+1].Type=="Episode"&&playingItem.Data.S("SeriesId")!=""&&playQueue[i+1].Data.S("SeriesId")==playingItem.Data.S("SeriesId"))nextItem=playQueue[i+1];
+        }
+        if(nextItem==null)return false;
         var item=await api.Detail(nextItem.Id);var sources=await api.Sources(item);if(sources.Length==0)return false;
         var q=qualityBox.SelectedItem as Quality??Quality.All[0];await StartRemote(item,sources[0],sources,q,playingMode,0);return true;
     }

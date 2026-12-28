@@ -7,8 +7,8 @@ Windows 10/11 x64 native WinUI 3 client. This is source code, not a verified rel
 - Poster browsing, movie/series folders, search, favorites, recent and resume sections, pagination, sort, details, playback versions, original and bitrate-limited playback requests.
 - Embedded libmpv HWND, independent mpv using named pipe IPC, optional installed PotPlayer.
 - Play/pause, seek, volume, fullscreen, speed, chapter selection, aspect ratio, screenshot, track selection, dual subtitles, local and server external subtitles, subtitle font/color/position/outline and audio/subtitle delays.
-- Playback start/progress/stop check-ins for libmpv and external mpv; auto-next within the currently loaded episode list.
-- Local unencrypted ISO/BDMV through a libbluray-enabled mpv build, title number selection; original file download to a chosen local path.
+- Playback start/progress/stop check-ins for libmpv and external mpv; auto-next through the server episode endpoint, with a current-list fallback; manual intro/credits skip when server markers are available.
+- Local or mapped unencrypted ISO/BDMV through a libbluray-enabled mpv build, title number selection; original file download to a chosen local path.
 - HDR render configuration, SDR conversion, hardware decode, WASAPI bitstream settings and diagnostic properties.
 - Light/dark/system themes; manual Inno Setup installer definition.
 
@@ -20,5 +20,5 @@ Windows 10/11 x64 native WinUI 3 client. This is source code, not a verified rel
 - True Dolby Vision output, FEL reconstruction, HDR10+ dynamic metadata passthrough, Dolby MAT/AC-4 and Atmos output are not verified. Source tags and renderer stats are not proof of actual display/receiver output.
 - PotPlayer is not redistributed; its remote URL contains the access token (explicit warning). Its resume/progress/track control is not synchronized. External mpv IPC is intended for the current local session only.
 - Bitrate and resolution requests depend on server-supported transcoding; original mode fails rather than silently transcoding. No automatic network-adaptive bitrate selection yet.
-- No provider-backed subtitle search, background download manager, server-side intro/outro markers, cross-season queue, or actual output-device capability detection yet.
+- Online subtitle search and download use the configured Emby server provider. A background download manager, robust live adaptive bitrate switching, full playlist enumeration, native Dolby Vision output and actual output-device capability detection are not yet implemented.
 - This public repo contains no server credentials. Use HTTPS when possible. Only connect to a trusted server, since playback engines may follow media redirects.
