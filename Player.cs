@@ -104,7 +104,10 @@ internal sealed class ExternalMpv : IPlayer {
         info.ArgumentList.Add("--force-window=no");
         info.ArgumentList.Add("--input-ipc-server="+@"\\.\pipe\"+name);
         info.ArgumentList.Add("--no-terminal");
-        if(host!=0)info.ArgumentList.Add("--wid="+host.ToInt64().ToString(CultureInfo.InvariantCulture));
+        if(host!=0){
+            info.ArgumentList.Add("--wid="+host.ToInt64().ToString(CultureInfo.InvariantCulture));
+            info.ArgumentList.Add("--vo=gpu");info.ArgumentList.Add("--gpu-api=d3d11");
+        }
         string? smokeLog=null;
         if(StartupLog.SmokeMode){
             smokeLog=Path.Combine(Path.GetDirectoryName(StartupLog.PathName)!,"mpv-smoke-"+name+".log");
@@ -128,16 +131,12 @@ internal sealed class ExternalMpv : IPlayer {
             StartupLog.Playback("IPC connected; mpv version "+await engine.Get("mpv-version"));
             var options=PlayerOptions.Build(settings);
             if(host!=0){options["vo"]="gpu";options["gpu-api"]="d3d11";options["osc"]="no";}
-            // Essential renderer setup must succeed. Nonessential options vary between mpv builds.
-            if(host!=0){
-                await engine.Command("set_property","options/vo","gpu");
-                await engine.Command("set_property","options/gpu-api","d3d11");
-            }
+            // Nonessential options vary between mpv builds.
             foreach(var (key,value) in options){
                 if(key=="idle"||(host!=0&&key is ("vo" or "gpu-api"))||(host==0&&key is ("osc" or "input-default-bindings")))continue;
                 if(key=="audio-spdif"&&value=="")continue;
                 if(key=="target-trc"&&value=="auto")continue;
-                try{await engine.Command("set_property","options/"+key,value);}
+                try{await engine.Command("set","options/"+key,value);}
                 catch(InvalidOperationException){StartupLog.Playback("Unsupported optional mpv setting: "+key);}
             }
             return engine;
