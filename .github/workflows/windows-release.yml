@@ -1,0 +1,57 @@
+name: Windows packages
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/windows-release.yml'
+permissions:
+  contents: write
+jobs:
+  package:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Publish application
+        run: dotnet publish EmbyPlayer.csproj -c Release -r win-x64 -p:Platform=x64 --self-contained true -o publish
+      - name: Obtain playback dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $release = Invoke-RestMethod 'https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest'
+          $exe = $release.assets | Where-Object { $_.name -match '^mpv-x86_64-.*\.7z$' -and $_.name -notmatch 'v3' } | Select-Object -First 1
+          $dev = $release.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-.*\.7z$' -and $_.name -notmatch 'v3' } | Select-Object -First 1
+          if (!$exe -or !$dev) { throw 'Compatible mpv assets not found' }
+          New-Item -ItemType Directory -Force publish/mpv, native | Out-Null
+          Invoke-WebRequest $exe.browser_download_url -OutFile mpv.7z
+          Invoke-WebRequest $dev.browser_download_url -OutFile dev.7z
+          & 7z x mpv.7z -opublish/mpv -y
+          if ($LASTEXITCODE) { throw 'mpv extraction failed' }
+          & 7z x dev.7z -onative -y
+          if ($LASTEXITCODE) { throw 'libmpv extraction failed' }
+          $dll = Get-ChildItem native -Recurse -File | Where-Object { $_.Name -in 'libmpv-2.dll','mpv-2.dll' } | Select-Object -First 1
+          if (!$dll -or !(Test-Path publish/mpv/mpv.exe)) { throw 'Missing playback binaries' }
+          Copy-Item $dll.FullName publish/
+          $release | ConvertTo-Json -Depth 10 | Set-Content publish/mpv-build.json
+          @("mpv upstream: https://github.com/mpv-player/mpv","Windows build source and scripts: https://github.com/shinchiro/mpv-winbuild-cmake","Build release: $($release.html_url)","Third-party redistribution compliance must be reviewed before public release.") | Set-Content publish/THIRD-PARTY.txt
+      - name: Package
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          if ($LASTEXITCODE) { throw 'Inno Setup installation failed' }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer.iss
+          if ($LASTEXITCODE) { throw 'Installer failed' }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path publish/* -DestinationPath dist/EmbyPlayer-Portable-x64.zip
+          Get-ChildItem dist -File | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Set-Content dist/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EmbyPlayer-Windows-x64
+          path: dist/*
+          if-no-files-found: error
+      - name: Create draft release for validation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v0.3.0-build-${{ github.run_number }}" dist/EmbyPlayer-Setup-x64.exe dist/EmbyPlayer-Portable-x64.zip dist/SHA256SUMS.txt --draft --title "Emby Player v0.3.0 (validation build)" --notes "Unsigned Windows packages. Verify playback, installation and third-party licensing before publishing."
