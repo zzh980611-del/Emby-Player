@@ -24,3 +24,6 @@ Windows 10/11 x64 native WinUI 3 client. This is source code, not a verified rel
 - This public repo contains no server credentials. Use HTTPS when possible. Only connect to a trusted server, since playback engines may follow media redirects.
 
 Additional source changes: compact overlay, topmost toggle, frame stepping, custom bitrate/resolution, optional disk cache and subtitle encoding, foreground download progress and cancellation. Still requires Windows build and device validation.
+
+## v0.3.2 startup diagnostics
+Login-first startup, lazy playback controls, persistent library view, and local startup log at `%LOCALAPPDATA%\EmbyPlayer\logs\startup.log`. The Windows workflow checks that the initial window loads and remains running before packaging. This does not establish playback compatibility.

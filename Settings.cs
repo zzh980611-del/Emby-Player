@@ -41,6 +41,6 @@ public sealed class Settings {
     public bool CacheOnDisk { get; set; }
     public string SubEncoding { get; set; } = "auto";
     public int CacheMiB { get; set; } = 256;
-    public static Settings Load() { try { return JsonSerializer.Deserialize<Settings>(File.ReadAllText(Path.Combine(Folder,"settings.json"))) ?? new(); } catch { return new(); } }
+    public static Settings Load() { try { var s=JsonSerializer.Deserialize<Settings>(File.ReadAllText(Path.Combine(Folder,"settings.json"))) ?? new(); s.Accounts??=new();s.Accounts.RemoveAll(a=>a==null);s.LastAccount=Math.Clamp(s.LastAccount,-1,s.Accounts.Count-1);s.MpvPath??="";s.PotPath??="";s.Font??="Microsoft YaHei";s.SubColor??="#FFFFFFFF";s.SubLanguages??="zh,chi,zho,en";s.AudioLanguages??="zh,chi,zho,en";s.SubEncoding??="auto";return s; } catch { return new(); } }
     public void Save() { Directory.CreateDirectory(Folder); var path=Path.Combine(Folder,"settings.json"); File.WriteAllText(path+".tmp",JsonSerializer.Serialize(this)); File.Move(path+".tmp",path,true); }
 }

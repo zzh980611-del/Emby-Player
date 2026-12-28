@@ -14,3 +14,5 @@ No Windows build, executable, or automated build workflow has been run or added.
 10. Test TrueHD/Atmos, E-AC-3/Atmos and DTS-HD MA/DTS:X with an HDMI AVR, PCM fallback, exclusive mode, hardware decode and sustained high-bitrate media.
 11. Test PotPlayer launch (user-installed), token warning, and inability to report authoritative progress; do not advertise full PotPlayer synchronization.
 12. Validate third-party redistribution licenses, dependencies, publisher signing and install/uninstall before release.
+
+Startup regression: run both architectures without existing settings; verify login screen, saved-account restore, settings, repeated library navigation, and opening the first video. Examine startup.log if any crash occurs.

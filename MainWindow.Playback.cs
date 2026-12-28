@@ -10,19 +10,52 @@ public sealed partial class MainWindow {
     bool tracksLoaded;
     int statsTick,cacheStallTicks;
     bool adaptationBlocked,compact;
-    readonly Button pip=new(){Content="小窗"};
+    Button pip=null!;
     string localPath="",discPath="";
-    readonly ComboBox speed=new(){ItemsSource=new[]{"0.5","0.75","1","1.25","1.5","2"},SelectedIndex=2};
-    readonly ComboBox ratio=new(){ItemsSource=new[]{"auto","16:9","4:3","21:9"},SelectedIndex=0};
-    readonly NumberBox primaryDelay=new(){Header="主字幕延迟（秒）",Value=0,SmallChange=.1,SpinButtonPlacementMode=NumberBoxSpinButtonPlacementMode.Inline};
-    readonly NumberBox secondaryDelay=new(){Header="副字幕延迟（秒）",Value=0,SmallChange=.1,SpinButtonPlacementMode=NumberBoxSpinButtonPlacementMode.Inline};
-    readonly NumberBox audioDelay=new(){Header="音频延迟（秒）",Value=0,SmallChange=.1,SpinButtonPlacementMode=NumberBoxSpinButtonPlacementMode.Inline};
-    readonly NumberBox liveSize=new(){Header="字幕字号",Value=40,Minimum=10,Maximum=100,SpinButtonPlacementMode=NumberBoxSpinButtonPlacementMode.Inline};
-    readonly NumberBox liveSubPos=new(){Header="字幕位置（%）",Value=95,Minimum=0,Maximum=100,SpinButtonPlacementMode=NumberBoxSpinButtonPlacementMode.Inline};
-    readonly Button applyQuality=new(){Content="应用画质 / 版本 / 播放器"};
-    readonly Button full=new(){Content="全屏"};
-    readonly ComboBox discPlaylist=new(){Header="蓝光播放列表",ItemsSource=new[]{"主影片"},SelectedIndex=0};
-    readonly NumberBox playlistNumber=new(){Header="指定蓝光标题编号",Value=0,Minimum=0,Maximum=99999,SpinButtonPlacementMode=NumberBoxSpinButtonPlacementMode.Inline};
+    ComboBox speed=null!;
+    ComboBox ratio=null!;
+    NumberBox primaryDelay=null!;
+    NumberBox secondaryDelay=null!;
+    NumberBox audioDelay=null!;
+    NumberBox liveSize=null!;
+    NumberBox liveSubPos=null!;
+    Button applyQuality=null!;
+    Button full=null!;
+    ComboBox discPlaylist=null!;
+    NumberBox playlistNumber=null!;
+    bool playerUiReady;
+    void EnsurePlayerUi(){
+        if(playerUiReady)return;
+        StartupLog.Write("Creating playback controls");
+        playerPage=new Grid();
+        videoHost=new Border(){Background=new SolidColorBrush(Colors.Black)};
+        playingTitle=new TextBlock(){FontSize=20,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold};
+        clock=new TextBlock(){Text="00:00 / 00:00",VerticalAlignment=VerticalAlignment.Center};
+        statistics=new TextBlock(){TextWrapping=TextWrapping.Wrap,FontSize=12};
+        progress=new Slider(){Minimum=0,Maximum=1,StepFrequency=.2,IsEnabled=false};
+        pauseButton=new Button(){Content="暂停 / 继续"};
+        audioTracks=new ComboBox{MinWidth=170};subTracks=new ComboBox{MinWidth=170};secondaryTracks=new ComboBox{MinWidth=170};
+        chapterBox=new ComboBox(){MinWidth=170};
+        qualityBox=new ComboBox(){ItemsSource=Quality.All,MinWidth=150};
+        versionBox=new ComboBox(){MinWidth=160};
+        playerMode=new ComboBox(){MinWidth=120};
+        volume=new Slider(){Minimum=0,Maximum=100,Value=100,Width=115};
+        playerNotice=new TextBlock(){TextWrapping=TextWrapping.Wrap,Opacity=.8};
+        pip=new Button(){Content="小窗"};
+        speed=new ComboBox(){ItemsSource=new[]{"0.5","0.75","1","1.25","1.5","2"},SelectedIndex=2};
+        ratio=new ComboBox(){ItemsSource=new[]{"auto","16:9","4:3","21:9"},SelectedIndex=0};
+        primaryDelay=new NumberBox(){Header="主字幕延迟（秒）",Value=0,SmallChange=.1,SpinButtonPlacementMode=NumberBoxSpinButtonPlacementMode.Inline};
+        secondaryDelay=new NumberBox(){Header="副字幕延迟（秒）",Value=0,SmallChange=.1,SpinButtonPlacementMode=NumberBoxSpinButtonPlacementMode.Inline};
+        audioDelay=new NumberBox(){Header="音频延迟（秒）",Value=0,SmallChange=.1,SpinButtonPlacementMode=NumberBoxSpinButtonPlacementMode.Inline};
+        liveSize=new NumberBox(){Header="字幕字号",Value=40,Minimum=10,Maximum=100,SpinButtonPlacementMode=NumberBoxSpinButtonPlacementMode.Inline};
+        liveSubPos=new NumberBox(){Header="字幕位置（%）",Value=95,Minimum=0,Maximum=100,SpinButtonPlacementMode=NumberBoxSpinButtonPlacementMode.Inline};
+        applyQuality=new Button(){Content="应用画质 / 版本 / 播放器"};
+        full=new Button(){Content="全屏"};
+        playlistNumber=new NumberBox(){Header="指定蓝光标题编号",Value=0,Minimum=0,Maximum=99999,SpinButtonPlacementMode=NumberBoxSpinButtonPlacementMode.Inline};
+        BuildPlayer();
+        playerUiReady=true;
+        StartupLog.Write("Playback controls ready");
+    }
     void BuildPlayer(){
         playerPage.RowSpacing=8;
         playerPage.RowDefinitions.Add(new(){Height=GridLength.Auto});playerPage.RowDefinitions.Add(new(){Height=new GridLength(1,GridUnitType.Star)});playerPage.RowDefinitions.Add(new(){Height=GridLength.Auto});
@@ -144,6 +177,7 @@ public sealed partial class MainWindow {
         try{await StartEngine("bd://longest",settings.Mode==2?0:Math.Clamp(settings.Mode,0,1),0,Path.GetFileName(path),false,Quality.All[0]);}catch{await StopPlayback();RebuildLibrary();throw;}
     }
     async Task StartEngine(string path,int mode,double resume,string title,bool remote,Quality q){
+        EnsurePlayerUi();
         playingMode=mode;position=0;duration=0;resumeAt=resume;opened=DateTime.UtcNow;reported=opened;started=false;tracksLoaded=false;autoNextPending=false;pendingSeek=null;statsTick=0;cacheStallTicks=0;adaptationBlocked=false;loadedSubs.Clear();
         updatingControls=true;
         try{

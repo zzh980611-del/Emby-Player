@@ -35,20 +35,20 @@ public sealed partial class MainWindow : Window {
     Nav current=new("views","","",0,"SortName",false);
     int total;
     bool initialized,busy,ticking,closing,loading;
-    readonly Grid playerPage=new();
-    readonly Border videoHost=new(){Background=new SolidColorBrush(Colors.Black)};
-    readonly TextBlock playingTitle=new(){FontSize=20,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold};
-    readonly TextBlock clock=new(){Text="00:00 / 00:00",VerticalAlignment=VerticalAlignment.Center};
-    readonly TextBlock statistics=new(){TextWrapping=TextWrapping.Wrap,FontSize=12};
-    readonly Slider progress=new(){Minimum=0,Maximum=1,StepFrequency=.2,IsEnabled=false};
-    readonly Button pauseButton=new(){Content="暂停 / 继续"};
-    readonly ComboBox audioTracks=new(){MinWidth=170},subTracks=new(){MinWidth=170},secondaryTracks=new(){MinWidth=170};
-    readonly ComboBox chapterBox=new(){MinWidth=170};
-    readonly ComboBox qualityBox=new(){ItemsSource=Quality.All,MinWidth=150};
-    readonly ComboBox versionBox=new(){MinWidth=160};
-    readonly ComboBox playerMode=new(){MinWidth=120};
-    readonly Slider volume=new(){Minimum=0,Maximum=100,Value=100,Width=115};
-    readonly TextBlock playerNotice=new(){TextWrapping=TextWrapping.Wrap,Opacity=.8};
+    Grid playerPage=null!;
+    Border videoHost=null!;
+    TextBlock playingTitle=null!;
+    TextBlock clock=null!;
+    TextBlock statistics=null!;
+    Slider progress=null!;
+    Button pauseButton=null!;
+    ComboBox audioTracks=null!,subTracks=null!,secondaryTracks=null!;
+    ComboBox chapterBox=null!;
+    ComboBox qualityBox=null!;
+    ComboBox versionBox=null!;
+    ComboBox playerMode=null!;
+    Slider volume=null!;
+    TextBlock playerNotice=null!;
     readonly List<string> loadedSubs=new();
     bool updatingControls,started,autoNextPending,fullscreen;
     double position,duration,resumeAt;
@@ -65,21 +65,42 @@ public sealed partial class MainWindow : Window {
     record Nav(string Section,string Parent,string Search,int Start,string Sort,bool Desc);
     public MainWindow() {
         Title="Emby Player";
-        SystemBackdrop=new MicaBackdrop();
+        StartupLog.Write("MainWindow constructor");
+        // Use the default solid system background until the first page is loaded.
         root.RowDefinitions.Add(new(){Height=new GridLength(1,GridUnitType.Star)});
         root.RowDefinitions.Add(new(){Height=GridLength.Auto});
         root.Children.Add(frame);var footer=new Grid{Margin=new Thickness(20,8,20,10)};footer.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});footer.ColumnDefinitions.Add(new(){Width=GridLength.Auto});Put(footer,status);Put(footer,cancelDownload,0,1);Grid.SetRow(footer,1);root.Children.Add(footer);cancelDownload.Click+=(_,_)=>downloadCancellation?.Cancel();
-        Content=root;ApplyTheme();
-        AppWindow.Resize(new Windows.Graphics.SizeInt32(1280,820));
+        ApplyTheme();
+        try{AppWindow.Resize(new Windows.Graphics.SizeInt32(1280,820));}catch(Exception ex){StartupLog.Error("Window resize",ex);}
         AppWindow.Closing+=async (_,e)=>{if(closing)return;e.Cancel=true;closing=true;timer.Stop();downloadCancellation?.Cancel();while(busy)await Task.Delay(100);await StopPlayback();api?.Dispose();Close();};
         root.SizeChanged+=(_,_)=>ResizeVideo();
-        root.Loaded+=async (_,_)=>{if(initialized)return;initialized=true;await Safe(async()=>{if(settings.LastAccount>=0&&settings.LastAccount<settings.Accounts.Count){try{await ConnectStored(settings.LastAccount);return;}catch{status.Text="保存的登录已失效，请重新连接。";}}ShowSettings();});if(settings.CheckUpdates)await Safe(async()=>{try{await CheckUpdate(false);}catch{}});};
+        root.Loaded+=async (_,_)=>{
+            if(initialized)return;initialized=true;
+            StartupLog.Write("Root loaded");
+            if(StartupLog.SmokeMode){
+                var probe=new DispatcherTimer{Interval=TimeSpan.FromSeconds(2)};
+                probe.Tick+=(_,_)=>{probe.Stop();if(root.ActualWidth>0&&root.ActualHeight>0&&page.Children.Count>0){StartupLog.Write("Startup smoke ready");StartupLog.MarkReady();}};
+                probe.Start();return;
+            }
+            try{
+                if(settings.LastAccount>=0&&settings.LastAccount<settings.Accounts.Count){
+                    await Safe(async()=>{try{await ConnectStored(settings.LastAccount);}catch(Exception ex){StartupLog.Error("Restore account",ex);status.Text="保存的登录已失效，请重新连接。";ShowLogin();}});
+                }
+                if(settings.CheckUpdates&&!closing)await Safe(async()=>{try{await CheckUpdate(false);}catch(Exception ex){StartupLog.Error("Automatic update check",ex);}});
+            }catch(Exception ex){StartupLog.Error("Loaded handler",ex);status.Text="启动部分功能失败，请从左侧设置重试。";}
+        };
         timer.Tick+=async (_,_)=>await Tick();
-        BuildLibrary();BuildPlayer();ShowLibrary();timer.Start();
+        StartupLog.Write("Building navigation");
+        BuildLibrary();
+        StartupLog.Write("Building login page");
+        ShowLogin();
+        Content=root;
+        timer.Start();
+        StartupLog.Write("MainWindow content assigned");
     }
     async Task Safe(Func<Task> action) {
         if(busy||closing)return;
-        busy=true;try{await action();}catch(Exception ex){status.Text="操作未完成："+ex.Message;}finally{busy=false;}
+        busy=true;try{await action();}catch(Exception ex){StartupLog.Error("UI action",ex);status.Text="操作未完成："+ex.Message;}finally{busy=false;}
     }
     static TextBlock Text(string text,double size=14)=>new(){Text=text,FontSize=size,TextWrapping=TextWrapping.Wrap};
     static Button Btn(string text,Func<Task> action){var b=new Button{Content=text};b.Click+=async (_,_)=>await action();return b;}
@@ -118,26 +139,25 @@ public sealed partial class MainWindow : Window {
     Task Search()=>Navigate(new("search",current.Section=="folder"?current.Parent:"",query.Text.Trim(),0,"SortName",false));
     void SwitchPage(FrameworkElement element) {
         if(player is NativePlayer n)n.Visible(element==playerPage);
+        if(page.Children.Count==1&&ReferenceEquals(page.Children[0],element))return;
         page.Children.Clear();Put(page,element);
     }
+    Grid? libraryView;
     void ShowLibrary() {
+        if(libraryView!=null){SwitchPage(libraryView);return;}
         var g=new Grid{RowSpacing=12};
         g.RowDefinitions.Add(new(){Height=GridLength.Auto});g.RowDefinitions.Add(new(){Height=GridLength.Auto});
         g.RowDefinitions.Add(new(){Height=new GridLength(1,GridUnitType.Star)});g.RowDefinitions.Add(new(){Height=GridLength.Auto});
         var tools=Row(Btn("返回",()=>Safe(GoBack)),query,ActionButton("搜索",Search),sort,order);
         Put(g,heading);Put(g,tools,1);
-        // Reparent persistent controls from previous temporary layout.
         Put(g,gallery,2);Put(g,Row(prev,pageInfo,next),3);
+        libraryView=g;
         SwitchPage(g);
     }
-    void Detach(FrameworkElement element) {if(element.Parent is Panel p)p.Children.Remove(element);}
-    void RebuildLibrary() {
-        foreach(var e in new FrameworkElement[]{heading,query,sort,order,gallery,prev,pageInfo,next})Detach(e);
-        ShowLibrary();
-    }
+    void RebuildLibrary()=>ShowLibrary();
     async Task GoBack(){if(history.Count>0)await Navigate(history.Pop(),false);else await Navigate(new("views","","",0,"SortName",false),false);}
     async Task Navigate(Nav nav,bool push=true) {
-        if(api==null){ShowSettings();return;}
+        if(api==null){ShowLogin();return;}
         if(player!=null||pot!=null)await StopPlayback();
         var result=await api.Browse(nav.Parent,nav.Section,nav.Search,nav.Start,nav.Sort,nav.Desc);
         if(push&&nav!=current)history.Push(current);
@@ -164,13 +184,32 @@ public sealed partial class MainWindow : Window {
             var bitmap=new BitmapImage();await bitmap.SetSourceAsync(stream);if(!ct.IsCancellationRequested)image.Source=bitmap;
         }finally{posters.Release();}}catch{}
     }
+    void ShowLogin(){
+        var server=new TextBox{Header="服务器地址",PlaceholderText="https://emby.example.com",Text=api?.Server??""};
+        var username=new TextBox{Header="用户名"};
+        var password=new PasswordBox{Header="密码"};
+        var login=ActionButton("连接 Emby",async()=>{
+            var client=new EmbyApi(server.Text,settings.DeviceId);
+            try{
+                var account=await client.Login(username.Text,password.Password);
+                password.Password="";
+                int index=settings.Accounts.FindIndex(a=>a.Server==account.Server&&a.UserId==account.UserId);
+                if(index<0){index=settings.Accounts.Count;settings.Accounts.Add(account);}else settings.Accounts[index]=account;
+                await UseAccount(client,index);
+            }catch{if(api!=client)client.Dispose();throw;}
+        });
+        var panel=Col(Text("欢迎使用 Emby Player",30),Text("连接你的 Emby 服务器，开始浏览媒体库。"),server,username,password,login,Btn("更多设置 / 已保存账户",ShowSettings));
+        panel.MaxWidth=520;panel.HorizontalAlignment=HorizontalAlignment.Stretch;panel.Margin=new Thickness(24);
+        SwitchPage(Scroll(panel));
+        status.Text="请输入服务器地址及登录信息";
+    }
     void ShowSettings() {
         if(player!=null||pot!=null){_=Safe(async()=>{await StopPlayback();RenderSettings();});return;}RenderSettings();
     }
     void RenderSettings() {
         var server=new TextBox{Header="服务器地址",PlaceholderText="https://emby.example.com",Text=api?.Server??""};
         var username=new TextBox{Header="账号"};var password=new PasswordBox{Header="密码"};
-        var accountList=new ComboBox{Header="已保存的服务器",ItemsSource=settings.Accounts.Select(a=>a.User+" · "+a.Server).ToArray(),SelectedIndex=settings.LastAccount};
+        var accountList=new ComboBox{Header="已保存的服务器",ItemsSource=settings.Accounts.Select(a=>a.User+" · "+a.Server).ToArray(),SelectedIndex=Math.Clamp(settings.LastAccount,-1,settings.Accounts.Count-1)};
         var updates=new CheckBox{Content="启动时检查更新",IsChecked=settings.CheckUpdates};updates.Checked+=(_,_)=>{settings.CheckUpdates=true;Save();};updates.Unchecked+=(_,_)=>{settings.CheckUpdates=false;Save();};
         var theme=Select("跟随系统","浅色","深色");theme.SelectedIndex=Math.Clamp(settings.Theme,0,2);theme.Header="主题";
         theme.SelectionChanged+=(_,_)=>{settings.Theme=theme.SelectedIndex;ApplyTheme();Save();};

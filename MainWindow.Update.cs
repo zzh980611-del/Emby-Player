@@ -8,8 +8,8 @@ using System.Text.Json;
 namespace EmbyPlayer;
 public sealed partial class MainWindow {
     async Task CheckUpdate(bool manual){
-        using var http=new HttpClient{Timeout=TimeSpan.FromMinutes(15)};
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("EmbyPlayer/0.3.1");
+        using var http=new HttpClient{Timeout=TimeSpan.FromSeconds(20)};
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("EmbyPlayer/0.3.2");
         using var response=await http.GetAsync("https://api.github.com/repos/zzh980611-del/Emby-Player/releases/latest");
         if(response.StatusCode==System.Net.HttpStatusCode.NotFound){if(manual)status.Text="暂无正式发行版";return;}
         response.EnsureSuccessStatusCode();
