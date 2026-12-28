@@ -64,7 +64,7 @@ public sealed partial class MainWindow {
         playerPage.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});playerPage.ColumnDefinitions.Add(new(){Width=new GridLength(262)});
         var title=Row(ActionButton("‹ 返回",async()=>{await StopPlayback();RebuildLibrary();}),playingTitle);title.Margin=new Thickness(12,6,12,0);
         Grid.SetColumnSpan(title,2);Put(playerPage,title);
-        Put(playerPage,videoHost,1);videoHost.SizeChanged+=(_,_)=>ResizeVideo();videoHost.LayoutUpdated+=(_,_)=>ResizeVideo();
+        Put(playerPage,videoHost,1);videoHost.Loaded+=(_,_)=>ResizeVideo();videoHost.SizeChanged+=(_,_)=>ResizeVideo();videoHost.LayoutUpdated+=(_,_)=>ResizeVideo();
         var controls=new Grid{RowSpacing=6,Padding=new Thickness(14,6,14,12),Background=Brush(23,23,25),CornerRadius=new CornerRadius(12)};controls.RowDefinitions.Add(new(){Height=GridLength.Auto});controls.RowDefinitions.Add(new(){Height=GridLength.Auto});
         Put(controls,progress);
         var bar=Row(pauseButton,ActionButton("−10秒",()=>Command("seek","-10","relative")),ActionButton("+10秒",()=>Command("seek","10","relative")),clock,volume,Btn("音轨 / 字幕 / 设置",TogglePlaybackPanel),full,pip);
@@ -132,12 +132,56 @@ public sealed partial class MainWindow {
         pip.Content=compact?"退出小窗":"小窗";ResizeVideo();
     }
     Task ToggleTopmost(){if(AppWindow.Presenter is OverlappedPresenter p)p.IsAlwaysOnTop=!p.IsAlwaysOnTop;return Task.CompletedTask;}
-    void ResizeVideo(){
-        if(player is not EmbeddedPlayer n||videoHost.XamlRoot==null||page.Children.Count==0||page.Children[0]!=playerPage)return;
+    bool TryVideoBounds(out VideoBounds bounds){
+        bounds=default;
+        if(!playerUiReady||videoHost.XamlRoot==null||page.Children.Count==0||page.Children[0]!=playerPage)return false;
         try{
-            var p=videoHost.TransformToVisual(root).TransformPoint(new Windows.Foundation.Point(0,0));var scale=videoHost.XamlRoot.RasterizationScale;
-            n.Resize((int)(p.X*scale),(int)(p.Y*scale),(int)(videoHost.ActualWidth*scale),(int)(videoHost.ActualHeight*scale));
-        }catch(Exception ex){StartupLog.Error("Resize video",ex);}
+            var point=videoHost.TransformToVisual(root).TransformPoint(new Windows.Foundation.Point(0,0));
+            var scale=videoHost.XamlRoot.RasterizationScale;
+            double left=point.X*scale,top=point.Y*scale,right=(point.X+videoHost.ActualWidth)*scale,bottom=(point.Y+videoHost.ActualHeight)*scale;
+            if(!double.IsFinite(left)||!double.IsFinite(top)||!double.IsFinite(right)||!double.IsFinite(bottom))return false;
+            int x=(int)Math.Round(left),y=(int)Math.Round(top),w=(int)Math.Round(right)-x,h=(int)Math.Round(bottom)-y;
+            if(w<16||h<16)return false;
+            bounds=new(x,y,w,h);return true;
+        }catch(Exception ex){StartupLog.Error("Video bounds",ex);return false;}
+    }
+    async Task<VideoBounds> WaitForVideoLayout(){
+        // Yield to the dispatcher after changing pages and wait for a stable,
+        // nonzero layout. Do not maximize or resize the top-level window.
+        VideoBounds? previous=null;
+        for(int i=0;i<60;i++){
+            if(closing)throw new OperationCanceledException();
+            await Task.Delay(50);
+            if(TryVideoBounds(out var bounds)){
+                if(previous==bounds)return bounds;
+                previous=bounds;
+            }else previous=null;
+        }
+        throw new InvalidOperationException("视频区域布局超时，请重试播放");
+    }
+    void ResizeVideo(){
+        if(player is not EmbeddedPlayer n||!TryVideoBounds(out var bounds))return;
+        try{n.Resize(bounds);}catch(Exception ex){StartupLog.Error("Resize video",ex);}
+    }
+    async Task SyncEmbeddedSurface(IPlayer p){
+        if(p is not EmbeddedPlayer embedded||!TryVideoBounds(out var bounds))return;
+        embedded.Resize(bounds);
+        if(PlayerOptions.Yes(await p.Get("vo-configured")))embedded.SyncFirstVideo(bounds);
+    }
+    async Task VerifyEmbeddedSurface(){
+        if(player is not EmbeddedPlayer embedded)throw new InvalidOperationException("Missing embedded surface");
+        for(int i=0;i<30;i++){
+            if(player!=embedded||embedded.Exited)break;
+            if(TryVideoBounds(out var bounds)){
+                await SyncEmbeddedSurface(embedded);
+                if(PlayerOptions.Yes(await embedded.Get("vo-configured"))&&embedded.VerifySurface(bounds)){
+                    StartupLog.Playback($"Smoke verified visible native video surface {bounds.Width}x{bounds.Height}");
+                    return;
+                }
+            }
+            await Task.Delay(100);
+        }
+        throw new InvalidOperationException("Embedded video window is not visible at the measured client size");
     }
     string MpvPath()=>settings.MpvPath!=""?settings.MpvPath:Path.Combine(AppContext.BaseDirectory,"mpv","mpv.exe");
     string PotPath(){
@@ -206,8 +250,9 @@ public sealed partial class MainWindow {
         }
         StartupLog.Playback("Start engine mode "+mode);
         if(mode==0){
-            var embedded=await EmbeddedPlayer.Start(WinRT.Interop.WindowNative.GetWindowHandle(this),settings);
-            player=embedded;ResizeVideo();embedded.Visible(true);
+            var bounds=await WaitForVideoLayout();
+            var embedded=await EmbeddedPlayer.Start(WinRT.Interop.WindowNative.GetWindowHandle(this),settings,bounds);
+            player=embedded;ResizeVideo();
         }else player=await ExternalMpv.Start(MpvPath(),settings);
         playerNotice.Text=mode==0?"内置播放器 · 等待媒体加载":"独立 mpv · IPC 控制";
         if(api!=null&&playback!=null)await player.Command("set","http-header-fields","X-Emby-Token: "+api.Token);
@@ -218,6 +263,7 @@ public sealed partial class MainWindow {
     async Task ChangeDiscTitle(){
         if(discPath==""||player==null)throw new InvalidOperationException("当前不是蓝光原盘");
         var id=(int)Bound(playlistNumber.Value,0,0,99999);started=false;tracksLoaded=false;resumeAt=0;opened=DateTime.UtcNow;autoNextPending=false;
+        if(player is EmbeddedPlayer embedded)embedded.ResetVideoSync();
         await player.Command("loadfile","bd://"+id);
     }
     async Task ChangeQuality(){
@@ -299,6 +345,7 @@ public sealed partial class MainWindow {
         try{
             var p=player;
             if(p.Exited){StartupLog.Playback("Child player exited");await StopPlayback();RebuildLibrary();status.Text="播放引擎已退出，主程序仍可使用。请检查日志或尝试独立 mpv。";return;}
+            await SyncEmbeddedSurface(p);
             var raw=await p.Get("time-pos");
             if(!started&&raw==""){
                 if((DateTime.UtcNow-opened).TotalSeconds>45){await StopPlayback();RebuildLibrary();status.Text="媒体加载超时，请检查片源、网络和解码器。";}

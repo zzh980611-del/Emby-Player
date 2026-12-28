@@ -187,6 +187,7 @@ internal sealed class ExternalMpv : IPlayer {
             throw;
         }
     }
+    public int ProcessId=>process.Id;
     public bool Exited {get{try{return process.HasExited;}catch{return true;}}}
     async Task<JsonElement> Request(string[] command) {
         await gate.WaitAsync();
@@ -201,33 +202,87 @@ internal sealed class ExternalMpv : IPlayer {
     public async Task<string> Get(string name){try{var v=await Request(new[]{"get_property",name});return v.ValueKind switch{JsonValueKind.String=>v.GetString()??"",JsonValueKind.True=>"yes",JsonValueKind.False=>"no",JsonValueKind.Number=>v.GetRawText(),_=>""};}catch(InvalidOperationException){return "";}}
     public async ValueTask DisposeAsync(){try{if(!Exited){await Command("quit");}}catch{}try{if(!Exited)process.Kill();}catch{}try{writer.Dispose();}catch{}try{reader.Dispose();}catch{}pipe.Dispose();process.Dispose();}
 }
+internal readonly record struct VideoBounds(int X,int Y,int Width,int Height);
 internal sealed class EmbeddedPlayer : IPlayer {
+    [StructLayout(LayoutKind.Sequential)]struct RECT {public int Left,Top,Right,Bottom;public int Width=>Right-Left;public int Height=>Bottom-Top;}
     [DllImport("user32.dll",EntryPoint="CreateWindowExW",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)]static extern nint CreateWindowExW(uint ex,string cls,string title,uint style,int x,int y,int w,int h,nint parent,nint menu,nint instance,nint param);
-    [DllImport("user32.dll",SetLastError=true)]static extern bool MoveWindow(nint hwnd,int x,int y,int w,int h,bool repaint);
+    [DllImport("user32.dll",SetLastError=true)]static extern bool SetWindowPos(nint hwnd,nint insertAfter,int x,int y,int w,int h,uint flags);
+    [DllImport("user32.dll")]static extern bool GetClientRect(nint hwnd,out RECT rect);
+    [DllImport("user32.dll")]static extern nint GetWindow(nint hwnd,uint command);
+    [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(nint hwnd,out uint pid);
+    [DllImport("user32.dll")]static extern bool IsWindowVisible(nint hwnd);
+    [DllImport("user32.dll")]static extern bool RedrawWindow(nint hwnd,nint updateRect,nint updateRegion,uint flags);
     [DllImport("user32.dll")]static extern bool DestroyWindow(nint hwnd);
     [DllImport("user32.dll")]static extern bool ShowWindow(nint hwnd,int cmd);
-    readonly ExternalMpv engine; nint host; (int,int,int,int)? lastBounds;
-    EmbeddedPlayer(nint hwnd,ExternalMpv process){host=hwnd;engine=process;}
-    public static async Task<EmbeddedPlayer> Start(nint parent,Settings settings){
-        StartupLog.Playback("Create embedded HWND");
-        var hwnd=CreateWindowExW(0,"STATIC","",0x46000000,0,0,4,4,parent,0,0,0);
+    const uint NoActivate=0x10,NoZOrder=0x4,AsyncPosition=0x4000,Show=0x40;
+    readonly ExternalMpv engine;
+    nint host;
+    VideoBounds? lastBounds;
+    bool visible=true,firstVideoSync;
+    EmbeddedPlayer(nint hwnd,ExternalMpv process,VideoBounds bounds){host=hwnd;engine=process;lastBounds=bounds;}
+    public static async Task<EmbeddedPlayer> Start(nint parent,Settings settings,VideoBounds bounds){
+        if(bounds.Width<16||bounds.Height<16)throw new InvalidOperationException("视频区域尚未完成布局");
+        StartupLog.Playback($"Create visible embedded HWND: {bounds.Width}x{bounds.Height}");
+        // Start with the real measured client area. mpv reads its parent's client rect
+        // when it creates its own renderer HWND; a 4x4 hidden parent is not sufficient.
+        var hwnd=CreateWindowExW(0,"STATIC","",0x56000000,bounds.X,bounds.Y,bounds.Width,bounds.Height,parent,0,0,0);
         if(hwnd==0)throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
         try{
+            if(!SetWindowPos(hwnd,0,bounds.X,bounds.Y,bounds.Width,bounds.Height,NoActivate|Show))throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
             StartupLog.Playback("Start isolated libmpv worker");
             var engine=await ExternalMpv.StartWorker(hwnd,settings);
             StartupLog.Playback("IPC connected");
-            return new(hwnd,engine);
+            return new(hwnd,engine,bounds);
         }catch{DestroyWindow(hwnd);throw;}
     }
     public bool Exited=>engine.Exited;
     public Task Command(params string[] args)=>engine.Command(args);
     public Task<string> Get(string name)=>engine.Get(name);
-    public void Resize(int x,int y,int w,int h){
-        if(host==0||w<1||h<1)return;
-        var bounds=(x,y,w,h);if(lastBounds==bounds)return;
-        if(MoveWindow(host,x,y,w,h,true))lastBounds=bounds;
+    nint VideoChild(){
+        if(host==0)return 0;
+        // This dedicated parent has no app controls. Only touch the renderer child
+        // belonging to our own worker, not arbitrary windows from other processes.
+        for(var child=GetWindow(host,5);child!=0;child=GetWindow(child,2)){
+            GetWindowThreadProcessId(child,out var pid);
+            if(pid==(uint)engine.ProcessId)return child;
+        }
+        return 0;
     }
-    public void Visible(bool visible){if(host!=0)ShowWindow(host,visible?5:0);}
+    public void Resize(VideoBounds bounds,bool refresh=false){
+        if(host==0||bounds.Width<16||bounds.Height<16)return;
+        if(lastBounds!=bounds){
+            if(SetWindowPos(host,0,bounds.X,bounds.Y,bounds.Width,bounds.Height,NoActivate|NoZOrder))lastBounds=bounds;
+        }
+        // Cross-process parent resize events can arrive late. Compare the actual
+        // renderer HWND's client dimensions and repair a stale child directly.
+        var child=VideoChild();
+        if(child!=0&&GetClientRect(host,out var parentRect)&&GetClientRect(child,out var childRect)){
+            if(childRect.Width!=parentRect.Width||childRect.Height!=parentRect.Height)
+                SetWindowPos(child,0,0,0,parentRect.Width,parentRect.Height,NoActivate|NoZOrder|AsyncPosition);
+            if(refresh&&visible){
+                SetWindowPos(host,0,bounds.X,bounds.Y,bounds.Width,bounds.Height,NoActivate|Show);
+                RedrawWindow(child,0,0,0x81);
+            }
+        }
+    }
+    public bool VerifySurface(VideoBounds bounds){
+        if(!visible||host==0||!IsWindowVisible(host)||!GetClientRect(host,out var rect))return false;
+        if(Math.Abs(rect.Width-bounds.Width)>1||Math.Abs(rect.Height-bounds.Height)>1)return false;
+        var child=VideoChild();
+        return child!=0&&IsWindowVisible(child)&&GetClientRect(child,out var r)&&
+            Math.Abs(r.Width-rect.Width)<=1&&Math.Abs(r.Height-rect.Height)<=1;
+    }
+    public void SyncFirstVideo(VideoBounds bounds){
+        if(firstVideoSync)return;
+        Resize(bounds,true);
+        if(VerifySurface(bounds)){firstVideoSync=true;StartupLog.Playback($"Embedded video surface ready: {bounds.Width}x{bounds.Height}");}
+    }
+    public void ResetVideoSync()=>firstVideoSync=false;
+    public void Visible(bool show){
+        if(host==0||visible==show)return;
+        visible=show;ShowWindow(host,show?8:0);
+        if(show){firstVideoSync=false;if(lastBounds is VideoBounds b)Resize(b,true);}
+    }
     public async ValueTask DisposeAsync(){try{await engine.DisposeAsync();}finally{if(host!=0){DestroyWindow(host);host=0;}}}
 }
 internal static class Disc {

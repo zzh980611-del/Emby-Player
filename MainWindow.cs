@@ -98,6 +98,16 @@ public sealed partial class MainWindow : Window {
                                 await Task.Delay(500);
                             }
                             if(!ok)throw new InvalidOperationException("No decoded video frames");
+                            if(AppWindow.Presenter is not OverlappedPresenter normal||normal.State!=OverlappedPresenterState.Restored)throw new InvalidOperationException("Smoke playback must start in an ordinary restored window");
+                            // A decoded frame alone is not enough: the native child must
+                            // be visible and fill its host before any top-level resize.
+                            await VerifyEmbeddedSurface();
+                            var originalSize=AppWindow.Size;
+                            try{
+                                AppWindow.Resize(new Windows.Graphics.SizeInt32(originalSize.Width-120,originalSize.Height-80));
+                                await WaitForVideoLayout();await VerifyEmbeddedSurface();
+                            }finally{AppWindow.Resize(originalSize);}
+                            await WaitForVideoLayout();await VerifyEmbeddedSurface();
                             await player!.Command("set","pause","yes");
                             await player.Command("seek","1","absolute+exact");
                             await StopPlayback();ShowLogin();busy=false;

@@ -30,3 +30,5 @@ v0.4.2: Verify slow and disconnected servers, rapid home/library/settings switch
 Version policy: retries/fixes of an unreleased failed build stay on the same version. Run numbers and commits identify attempts; a successful candidate still requires real-machine validation. Regression: open settings while home is loading, before and after playback, with visible page layout. Capture crash diagnostics for native failures without publishing raw dumps.
 
 EXE-only gate: verify EmbyPlayer.pri/App.xbf and runtime PRIs, run UI and video smoke in publish, build installer, install silently into a fresh CI directory, verify files and repeat the same smoke suite from the installed application. ZIP and x86 are paused. Test real machine installation, optional shortcuts and update afterward.
+
+Initial video regression: open a movie at restored/default window size, without maximizing or dragging; verify sound and image appear together, resize, maximize/restore, toggle fullscreen and settings panel, reopen a second movie. CI checks visible native child and measured dimensions before and after resizing, and decoded frames. Real GPU presentation remains a manual test.
